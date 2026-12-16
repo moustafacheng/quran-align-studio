@@ -12,10 +12,13 @@ struct ProgressTrack: View {
     var dimmed = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// What is drawn: glides up to `fraction`, but jumps straight down (a row converting
+    /// again starts empty instead of draining backwards).
+    @State private var shown: Double?
 
     var body: some View {
         GeometryReader { geo in
-            let width = max(0, min(1, fraction)) * geo.size.width
+            let width = max(0, min(1, shown ?? fraction)) * geo.size.width
             ZStack(alignment: .leading) {
                 Capsule()
                     .fill(tint.opacity(dimmed ? 0.08 : 0.16))
@@ -29,7 +32,15 @@ struct ProgressTrack: View {
                     }
                     .shadow(color: tint.opacity(active ? 0.35 : 0), radius: 4, y: 0)
             }
-            .motion(Motion.progress, value: fraction, reduce: reduceMotion)
+        }
+        .onChange(of: fraction) { old, new in
+            if new < old || reduceMotion {
+                var t = Transaction()
+                t.disablesAnimations = true
+                withTransaction(t) { shown = new }
+            } else {
+                withAnimation(Motion.progress) { shown = new }
+            }
         }
         .frame(height: height)
         .accessibilityElement()

@@ -25,12 +25,16 @@ final class FileItem: Identifiable {
     var verifyFraction: Double = 0
     /// The run this file is in uses the self-check, so the row shows the second bar.
     var selfCheck = false
+    /// Dropped again or retried: convert even if the output folder has it already
+    /// (runs without --resume).
+    var forceReconvert = false
     var stage: String? = nil
     var currentAyah: String? = nil
 
     // Chips, from `detected` (preliminary first, then final)
     var layout: String? = nil
     var surahs: [Int] = []
+    var firstAyah: Int? = nil
     var basmala: Bool? = nil
     var istiadha: Bool? = nil
     var chipsArePreliminary = true
@@ -55,9 +59,10 @@ final class FileItem: Identifiable {
         }
     }
 
-    /// The surah chip's text: "Surah 67", "Surahs 1–3".
+    /// The surah chip's text: "Surah 67", "Surahs 1–3", or "2:255" for a per-ayah file.
     var surahText: String? {
         guard let first = surahs.first else { return nil }
+        if layout == "ayah", surahs.count == 1, let firstAyah { return "\(first):\(firstAyah)" }
         if surahs.count == 1 { return "Surah \(first)" }
         return "Surahs \(first)–\(surahs.last!)"
     }

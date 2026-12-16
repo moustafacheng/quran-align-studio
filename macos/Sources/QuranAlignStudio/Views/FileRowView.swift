@@ -53,9 +53,12 @@ struct FileRowView: View {
         .onHover { h in withAnimation(Motion.hover) { hovering = h } }
         .contextMenu {
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
-            if item.review?.spots.isEmpty == false { Button("Review Spots…", action: onReview) }
-            if case .failed = item.state { Button("Try Again", action: onRetry) }
-            if !item.isActive { Divider(); Button("Remove from List", action: onRemove) }
+            if item.flagCount + item.failureCount > 0 { Button("Review Spots…", action: onReview) }
+            if item.isFinished { Button(item.state == .done ? "Convert Again" : "Try Again", action: onRetry) }
+            if !item.isActive {
+                Divider()
+                Button("Remove from List", action: onRemove)
+            }
         }
         .accessibilityElement(children: .combine)
     }
@@ -158,7 +161,7 @@ struct FileRowView: View {
     @ViewBuilder private var trailing: some View {
         switch item.state {
         case .done:
-            if let review = item.review, !review.spots.isEmpty {
+            if item.flagCount + item.failureCount > 0 {
                 Button(action: onReview) {
                     Label(item.failureCount > 0 ? "Failed" : "Review \(item.flagCount)",
                           systemImage: item.failureCount > 0 ? "xmark.octagon" : "ear")
@@ -214,6 +217,9 @@ struct FileRowView: View {
 
     /// "NothingHeard: 067.mp3: no ayah could..." -> "No ayah could ..."
     private func friendly(_ message: String) -> String {
+        if message.contains("'ffmpeg'") || message.contains("ffprobe could not read") {
+            return "Could not read this audio file"
+        }
         var m = message
         if let colon = m.range(of: ": "), !m[..<colon.lowerBound].contains(" ") { m = String(m[colon.upperBound...]) }
         if let colon = m.range(of: ": "), m[..<colon.lowerBound].hasSuffix(item.name) { m = String(m[colon.upperBound...]) }

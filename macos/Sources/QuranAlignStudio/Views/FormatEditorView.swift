@@ -27,6 +27,12 @@ struct FormatEditorView: View {
             footer
         }
         .frame(minWidth: 820, minHeight: 540)
+        .onAppear {
+            // Editing starts from the custom format in use, if one is.
+            if case let .custom(url) = model.format, let t = try? String(contentsOf: url, encoding: .utf8) {
+                load(t, from: url)
+            }
+        }
         .task(id: text) {
             // A short pause so the preview follows typing without flickering on every key.
             try? await Task.sleep(for: .milliseconds(120))
@@ -37,7 +43,8 @@ struct FormatEditorView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            Text("Custom Format").font(.headline)
+            Text(editing.map { "Edit \($0.deletingPathExtension().lastPathComponent)" } ?? "New Custom Format")
+                .font(.headline)
             Spacer()
             Menu("Start From") {
                 Button("Compact (example)") { load(CustomFormatStore.starter, from: nil) }
@@ -109,6 +116,14 @@ struct FormatEditorView: View {
         HStack {
             if let saveError {
                 Text(saveError).foregroundStyle(Palette.failed).font(.callout)
+            }
+            if let editing {
+                Button("Delete Format", role: .destructive) {
+                    try? model.formatStore.delete(editing)
+                    if model.format == .custom(editing) { model.format = .qul }
+                    dismiss()
+                    onClose(nil)
+                }
             }
             Spacer()
             Button("Cancel") { dismiss(); onClose(nil) }

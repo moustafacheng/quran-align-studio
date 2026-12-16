@@ -34,9 +34,14 @@ and the Xcode build copies it into the app:
 |---|---|
 | `python/` | relocatable CPython 3.12 from [python-build-standalone](https://github.com/astral-sh/python-build-standalone), with quran-align and its wheels (numpy, onnxruntime, quran-word-align) installed |
 | `bin/quran-align` | a small launcher: runs that Python with `-I -u -X utf8`, puts `bin/` first on PATH and points `QURAN_ALIGN_MODEL_FILE` at the bundled model |
-| `bin/ffmpeg`, `bin/ffprobe` | static macOS builds ([martin-riedl.de](https://ffmpeg.martin-riedl.de)); the script refuses builds that link Homebrew libraries |
+| `bin/ffmpeg`, `bin/ffprobe` | built from source (ffmpeg 7.1.1 + LAME), static, with only the audio demuxers, decoders, filters and the mp3 encoder the engine uses: a few MB instead of 64 MB each, and LGPL only |
 | `models/*.onnx` | the 19 MB model, fetched and SHA-256 checked by `quran-align model --download` at build time |
 | `LICENSES/` | what is bundled and under which licence |
+
+The script also compiles all Python to bytecode at build time (the launcher runs Python with
+`-B`, so nothing is ever written inside the signed app), checks ffmpeg with the exact commands
+the engine uses, and writes `engine/ARCH`; on a Mac the engine can't run on, the app says so
+and falls back to an installed CLI.
 
 GitHub Actions builds it on an Apple silicon runner (cached per quran-align commit), runs the
 bundled engine on four real ayahs (Al-Ikhlas, Alafasy, from everyayah.com) with nothing else
@@ -54,8 +59,8 @@ Not done yet:
   and notarize the app.
 - **Hosting**: CI artifacts last 90 days. Releases can go on GitHub Releases, or Cloudflare R2
   if they outgrow that.
-- **Licences**: ffmpeg is GPL in that build; shipping it as a separate program next to the MIT
-  app is fine, with its licence and a pointer to its source (in `LICENSES/`).
+- **Licences**: ffmpeg and LAME are LGPL in this build (no GPL parts enabled); they ship as
+  separate programs with their licences and build configuration in `LICENSES/`.
 
 ## Stopping
 

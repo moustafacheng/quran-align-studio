@@ -69,6 +69,9 @@ struct ContentView: View {
     private func accept(_ urls: [URL]) {
         if model.outputFolder == nil { model.chooseOutputFolder() }
         withAnimation(reduceMotion ? nil : Motion.row) { model.add(urls) }
+        if model.outputFolder == nil {
+            model.warnings.append("Choose an output folder (bottom left) to start converting.")
+        }
     }
 
     // MARK: Queue
@@ -152,6 +155,8 @@ struct ContentView: View {
             } else if model.waitingCount > 0 {
                 Button { model.startIfReady() } label: { Label("Start", systemImage: "play.fill") }
                     .disabled(!model.canStart)
+                    .help(model.outputFolder == nil ? "Choose an output folder first"
+                          : model.health.isReady ? "Convert the waiting files" : "The engine is not ready (see the banner)")
             }
             Button { model.clearFinished() } label: { Label("Clear Finished", systemImage: "checklist.checked") }
                 .disabled(model.doneCount == 0)

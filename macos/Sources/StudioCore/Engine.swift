@@ -36,11 +36,29 @@ public enum EngineLocator {
         guard let resources = bundle.resourceURL else { return nil }
         let engine = resources.appendingPathComponent("engine")
         let exe = engine.appendingPathComponent("bin/\(executableName)")
-        guard FileManager.default.isExecutableFile(atPath: exe.path) else { return nil }
+        guard FileManager.default.isExecutableFile(atPath: exe.path), bundledEngineRunsHere(engine) else { return nil }
         let models = engine.appendingPathComponent("models")
         let model = (try? FileManager.default.contentsOfDirectory(at: models, includingPropertiesForKeys: nil))?
             .first { $0.pathExtension == "onnx" }
         return EngineLocation(executable: exe, source: .bundled, modelFile: model)
+    }
+
+    /// The bundled engine is built for one CPU (engine/ARCH: aarch64 or x86_64).
+    public static func bundledEngineRunsHere(_ engine: URL) -> Bool {
+        guard let arch = try? String(contentsOf: engine.appendingPathComponent("ARCH"), encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines), !arch.isEmpty else { return true }
+        #if arch(arm64)
+        return arch == "aarch64"   // (an x86_64 engine would run under Rosetta, but slowly; not shipped)
+        #else
+        return arch == "x86_64"
+        #endif
+    }
+
+    /// True when the app has a bundled engine that this Mac's CPU cannot run.
+    public static func hasUnusableBundledEngine(in bundle: Bundle = .main) -> Bool {
+        guard let engine = bundle.resourceURL?.appendingPathComponent("engine"),
+              FileManager.default.fileExists(atPath: engine.appendingPathComponent("bin/\(executableName)").path) else { return false }
+        return !bundledEngineRunsHere(engine)
     }
 
     public static func find(customPath: String?, bundle: Bundle = .main, askLoginShell: Bool = true) -> EngineLocation? {
@@ -127,7 +145,12 @@ public struct EngineHealth: Equatable, Sendable {
     public var isReady: Bool { location != nil && version != nil && modelPresent && ffmpegPath != nil }
 
     public var problem: String? {
-        if location == nil { return "The quran-align engine was not found." }
+        if location == nil {
+            if EngineLocator.hasUnusableBundledEngine() {
+                return "This build's engine needs a Mac with Apple silicon. Install quran-align to use the app on this Mac."
+            }
+            return "The quran-align engine was not found."
+        }
         if version == nil { return "The quran-align engine did not start." }
         if ffmpegPath == nil { return "ffmpeg or ffprobe was not found. Install them with: brew install ffmpeg" }
         if !modelPresent { return "The model has not been downloaded yet (19 MB, once)." }

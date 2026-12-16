@@ -32,6 +32,9 @@ struct ReviewView: View {
                         .foregroundStyle(.secondary)
                         .padding(10)
                 }
+            } else if item.review == nil && item.flagCount + item.failureCount > 0 {
+                ProgressView("Reading the self-check…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ContentUnavailableView("Nothing to review", systemImage: "checkmark.seal",
                                        description: Text("The self-check accepted every word in this file."))

@@ -54,6 +54,7 @@ final class StudioModel {
     /// Adds dropped files and the audio files in dropped folders (not recursive, like the CLI).
     func add(_ urls: [URL]) {
         var found: [URL] = []
+        var ignored = 0
         for url in urls {
             var isDir: ObjCBool = false
             guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
@@ -63,12 +64,19 @@ final class StudioModel {
                     .sorted { $0.lastPathComponent < $1.lastPathComponent }
             } else if Self.audioExtensions.contains(url.pathExtension.lowercased()) {
                 found.append(url)
+            } else {
+                ignored += 1
             }
+        }
+        if ignored > 0 {
+            warnings.append(ignored == 1 ? "1 dropped file is not audio and was left out."
+                                         : "\(ignored) dropped files are not audio and were left out.")
         }
         let known = Set(items.filter { !$0.isFinished }.map(\.url.path))
         for url in found where !known.contains(url.standardizedFileURL.path) {
             if let old = items.first(where: { $0.url.path == url.standardizedFileURL.path }) {
                 old.reset(selfCheck: selfCheck)  // dropped again after it finished: convert again
+                old.forceReconvert = true
             } else {
                 items.append(FileItem(url: url))
             }
@@ -77,7 +85,8 @@ final class StudioModel {
     }
 
     func remove(_ item: FileItem) {
-        guard !item.isActive else { return }
+        // A file in the running batch stays: the engine will still convert it.
+        guard !item.isActive, runItems[item.url.path] !== item else { return }
         items.removeAll { $0.id == item.id }
     }
 
@@ -87,6 +96,7 @@ final class StudioModel {
 
     func retry(_ item: FileItem) {
         item.reset(selfCheck: selfCheck)
+        item.forceReconvert = true
         startIfReady()
     }
 
@@ -110,8 +120,12 @@ final class StudioModel {
 
     func startIfReady() {
         guard !isRunning, canStart, let outputFolder, let engine = health.location else { return }
-        let batch = items.filter { $0.state == .waiting }
-        guard !batch.isEmpty else { return }
+        let waiting = items.filter { $0.state == .waiting }
+        guard !waiting.isEmpty else { return }
+        // Files asked for again run on their own, without --resume, so they are not skipped
+        // as "already converted"; the rest keep the setting.
+        let forced = waiting.filter(\.forceReconvert)
+        let batch = forced.isEmpty ? waiting : forced
 
         var settings = AlignSettings(outputFolder: outputFolder)
         settings.format = format
@@ -120,11 +134,12 @@ final class StudioModel {
         settings.jobs = jobs
         settings.repeatsInline = repeatsInline
         settings.audioURLTemplate = audioURLTemplate
-        settings.resume = resume
+        settings.resume = forced.isEmpty && resume
 
         runItems = [:]
         for item in batch {
             item.reset(selfCheck: selfCheck)
+            item.forceReconvert = false
             item.outputFolder = outputFolder
             runItems[item.url.path] = item
         }
@@ -152,6 +167,16 @@ final class StudioModel {
         runner?.stop()
     }
 
+    /// For quitting: stops the run and waits (up to 20 s) until the engine has saved what
+    /// is done and exited.
+    func stopAndWait() async {
+        guard isRunning else { return }
+        stop()
+        for _ in 0..<200 where isRunning {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
     private func item(for event: EngineEvent) -> FileItem? {
         guard let file = event.file else { return nil }
         let path = URL(fileURLWithPath: file).standardizedFileURL.path
@@ -177,6 +202,7 @@ final class StudioModel {
             guard let item = item(for: e) else { return }
             item.layout = e.layout ?? item.layout
             if let s = e.surahs { item.surahs = s }
+            if let a = e.firstAyah { item.firstAyah = a }
             // Preliminary events send null for what is not known yet; keep what we have.
             if let b = e.basmala { item.basmala = b }
             if let i = e.istiadha { item.istiadha = i }
@@ -205,8 +231,13 @@ final class StudioModel {
                 item.flagCount = e.flags ?? 0
                 item.failureCount = e.failures ?? 0
                 item.state = .done
-                if let record = e.outputs?.first, record.hasSuffix(".json"), let folder = item.outputFolder {
-                    item.review = RecordReader.review(record: URL(fileURLWithPath: record), outputFolder: folder, audioFile: item.url)
+                if item.selfCheck, let record = e.outputs?.first, record.hasSuffix(".json"), let folder = item.outputFolder {
+                    // A record holds every word of the file: read it off the main thread.
+                    let audio = item.url
+                    Task.detached(priority: .utility) {
+                        let review = RecordReader.review(record: URL(fileURLWithPath: record), outputFolder: folder, audioFile: audio)
+                        await MainActor.run { item.review = review }
+                    }
                 }
             case "skipped":
                 item.alignFraction = 1

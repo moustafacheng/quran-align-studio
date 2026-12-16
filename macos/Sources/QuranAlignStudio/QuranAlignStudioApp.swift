@@ -10,6 +10,7 @@ struct QuranAlignStudioApp: App {
         Window("Quran Align Studio", id: "main") {
             ContentView()
                 .environment(model)
+                .onAppear { appDelegate.model = model }
         }
         .windowToolbarStyle(.unified)
         .defaultSize(width: 860, height: 600)
@@ -24,7 +25,10 @@ struct QuranAlignStudioApp: App {
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    weak var model: StudioModel?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Run as a normal app with a Dock icon and menu bar, also when started with
         // `swift run` (a bare executable is not a bundle).
@@ -33,4 +37,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    /// Quitting during a run asks first, then lets the engine save the files already done
+    /// instead of leaving it running on its own.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let model, model.isRunning else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = "Stop converting and quit?"
+        alert.informativeText = "Files already converted are saved. Files still converting will need to be converted again."
+        alert.addButton(withTitle: "Stop and Quit")
+        alert.addButton(withTitle: "Keep Converting")
+        guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
+        Task { @MainActor in
+            await model.stopAndWait()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
 }

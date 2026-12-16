@@ -60,7 +60,9 @@ echo "== quran-align ($QURAN_ALIGN_SPEC)"
 "$PY" -m pip freeze > "$OUT/LICENSES/python-packages.txt"
 
 # The launcher the app runs. -I: ignore the user's PYTHON* variables and site-packages,
-# -u: unbuffered, so progress lines reach the app as they happen; -X utf8 for Arabic text.
+# -B: never write .pyc files into the (signed, maybe read-only) app; they are compiled at
+# build time instead; -u: unbuffered, so progress lines reach the app as they happen;
+# -X utf8 for Arabic text.
 cat > "$OUT/bin/quran-align" <<'LAUNCHER'
 #!/bin/sh
 ENGINE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -72,7 +74,7 @@ if [ -z "$QURAN_ALIGN_MODEL_FILE" ]; then
     break
   done
 fi
-exec "$ENGINE/python/bin/python3" -I -u -X utf8 -c 'import sys; from quran_align.cli import main; sys.exit(main())' "$@"
+exec "$ENGINE/python/bin/python3" -I -B -u -X utf8 -c 'import sys; from quran_align.cli import main; sys.exit(main())' "$@"
 LAUNCHER
 chmod +x "$OUT/bin/quran-align"
 
@@ -112,7 +114,7 @@ tar -xJf "$WORK/ffmpeg.tar.xz" -C "$WORK"
     --enable-decoder=mp3,mp3float,mp2,mp2float,aac,aac_latm,alac,flac,vorbis,opus,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,pcm_f64le,pcm_u8 \
     --enable-encoder=libmp3lame,pcm_f32le,pcm_s16le \
     --enable-muxer=mp3,f32le,s16le,wav,null \
-    --enable-filter=aresample,aformat,anull,pan,atrim,asetpts,abuffer,abuffersink,null,trim,format >/dev/null
+    --enable-filters --enable-bsfs >/dev/null   # all filters/bsfs: small, and the ffmpeg CLI inserts several itself
   make -j"$JOBS" >/dev/null
   cp ffmpeg ffprobe "$OUT/bin/"
   cp COPYING.LGPLv2.1 "$OUT/LICENSES/ffmpeg-LGPL-2.1.txt"
@@ -150,6 +152,13 @@ rm -rf "$OUT/python/include" "$OUT"/python/lib/python3*/config-* "$OUT"/python/l
 find "$OUT/python" -type d \( -name __pycache__ -o -name tests -o -name test -o -name idlelib -o -name tkinter \
   -o -name turtledemo -o -name ensurepip \) -prune -exec rm -rf {} +
 rm -rf "$OUT/python/lib/tcl"* "$OUT/python/lib/tk"* "$OUT/python/lib/itcl"* "$OUT/python/share" 2>/dev/null || true
+rm -rf "$OUT"/python/lib/python3*/{lib2to3,pydoc_data,__phello__} "$OUT"/python/bin/{idle3*,pydoc3*,2to3*} 2>/dev/null || true
+
+echo "== precompile"
+# Bytecode made now loads fast (numpy, onnxruntime) and never has to be written at run time.
+# unchecked-hash: valid whatever the files' dates become after copying and signing.
+"$PY" -m compileall -q -j 0 --invalidation-mode unchecked-hash "$OUT/python/lib" >/dev/null || true
+echo "$ARCH" > "$OUT/ARCH"
 
 echo "== sign (ad-hoc)"
 # Apple silicon runs only signed code; ad-hoc is enough to run. A notarized release signs
@@ -159,6 +168,19 @@ while IFS= read -r -d '' f; do
 done < <(find "$OUT" -type f -print0)
 
 echo "== check"
+# ffmpeg and ffprobe, with the same commands quran-word-align and quran-align run.
+T="$HERE/build/engine-check"; rm -rf "$T"; mkdir -p "$T"
+"$PY" -I -c 'import math, struct, sys, wave
+w = wave.open(sys.argv[1], "wb"); w.setnchannels(2); w.setsampwidth(2); w.setframerate(44100)
+w.writeframes(b"".join(struct.pack("<hh", int(8000*math.sin(i/20)), int(8000*math.sin(i/20))) for i in range(44100)))
+w.close()' "$T/tone.wav"
+"$OUT/bin/ffmpeg" -v error -y -i "$T/tone.wav" -c:a libmp3lame -b:a 64k "$T/tone.mp3"
+"$OUT/bin/ffmpeg" -v error -i "$T/tone.mp3" -ac 1 -ar 16000 -f f32le - > "$T/mono.raw"
+"$OUT/bin/ffmpeg" -v error -f mp3 -i "$T/tone.mp3" -af "pan=mono|c0=c0" -ar 16000 -f f32le - > "$T/left.raw"
+"$OUT/bin/ffmpeg" -v error -y -ss 0.2 -i "$T/tone.mp3" -ss 0.1 -t 0.5 -map_metadata -1 -vn -c:a libmp3lame -b:a 64k "$T/clip.mp3"
+"$OUT/bin/ffprobe" -v error -show_entries format=duration,bit_rate -of json "$T/clip.mp3" | tr -d '\n '; echo
+test "$(wc -c < "$T/mono.raw")" -gt 100000 || { echo "ffmpeg decoded too little" >&2; exit 1; }
+rm -rf "$T"
 "$OUT/bin/quran-align" --version
 "$OUT/bin/quran-align" model
 "$OUT/bin/quran-align" formats
