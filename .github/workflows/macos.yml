@@ -61,6 +61,9 @@ jobs:
           for a in 001 002 003 004; do
             curl -fsSL "https://everyayah.com/data/Alafasy_128kbps/112$a.mp3" -o "build/smoke/in/112$a.mp3"
           done
+          # The decode quran-word-align runs, with ffmpeg's own messages visible.
+          build/engine/bin/ffmpeg -hide_banner -v verbose -i build/smoke/in/112001.mp3 -ac 1 -ar 16000 -f f32le - > build/smoke/pcm.raw
+          ls -l build/smoke/pcm.raw
           # Only the bundled bin/ on PATH: proves the app needs nothing installed.
           env -i HOME="$HOME" PATH="/usr/bin:/bin" build/engine/bin/quran-align align build/smoke/in \
             --out build/smoke/out --progress jsonl --verify | tee build/smoke/events.jsonl | tail -n 3
