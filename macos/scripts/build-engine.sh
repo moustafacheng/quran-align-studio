@@ -3,7 +3,7 @@
 #
 #   engine/python/          relocatable CPython (python-build-standalone) with quran-align installed
 #   engine/bin/quran-align  launcher the app runs
-#   engine/bin/ffmpeg, ffprobe   static builds
+#   engine/bin/ffmpeg, ffprobe   small static builds made from source: only what quran-align uses
 #   engine/models/*.onnx    the model, so the app never downloads anything
 #   engine/LICENSES/        licences of what is bundled
 #
@@ -15,20 +15,21 @@
 #   PYTHON_VERSION    3.12 (default): newest 3.12.x in the chosen release
 #   PBS_TAG           python-build-standalone release tag (default: latest)
 #   QURAN_ALIGN_SPEC  what pip installs (default: git+https://github.com/moustafacheng/quran-align@main)
-#   FFMPEG_URL, FFPROBE_URL   zip files with a static ffmpeg / ffprobe for ARCH
+#   FFMPEG_VERSION    ffmpeg release built from source (default 7.1.1)
+#   LAME_VERSION      LAME (mp3 encoder, for --cut and review clips) (default 3.100)
 #   GITHUB_TOKEN      optional, avoids API rate limits when finding the latest release
 set -euo pipefail
 
 ARCH="${ARCH:-aarch64}"
 PYTHON_VERSION="${PYTHON_VERSION:-3.12}"
 QURAN_ALIGN_SPEC="${QURAN_ALIGN_SPEC:-git+https://github.com/moustafacheng/quran-align@main}"
+FFMPEG_VERSION="${FFMPEG_VERSION:-7.1.1}"
+LAME_VERSION="${LAME_VERSION:-3.100}"
 case "$ARCH" in
-  aarch64) FF_ARCH=arm64 ;;
-  x86_64)  FF_ARCH=amd64 ;;
+  aarch64) CLANG_ARCH=arm64 ;;
+  x86_64)  CLANG_ARCH=x86_64 ;;
   *) echo "ARCH must be aarch64 or x86_64" >&2; exit 2 ;;
 esac
-FFMPEG_URL="${FFMPEG_URL:-https://ffmpeg.martin-riedl.de/redirect/latest/macos/$FF_ARCH/release/ffmpeg.zip}"
-FFPROBE_URL="${FFPROBE_URL:-https://ffmpeg.martin-riedl.de/redirect/latest/macos/$FF_ARCH/release/ffprobe.zip}"
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$HERE/build/engine"
@@ -75,24 +76,56 @@ exec "$ENGINE/python/bin/python3" -I -u -X utf8 -c 'import sys; from quran_align
 LAUNCHER
 chmod +x "$OUT/bin/quran-align"
 
-echo "== ffmpeg and ffprobe"
+echo "== ffmpeg $FFMPEG_VERSION and ffprobe, from source"
+# A full static ffmpeg is about 64 MB per binary. quran-align and quran-word-align only
+# decode common audio to 16 kHz PCM (ffmpeg -ac 1 / -af pan, -ar, -f f32le), read the
+# duration (ffprobe) and encode mp3 (libmp3lame, for --cut and clips), so the build keeps
+# just that. LGPL: no GPL parts are enabled.
+DEPS="$WORK/deps"
+JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+export MACOSX_DEPLOYMENT_TARGET=14.0
+FLAGS="-arch $CLANG_ARCH -mmacosx-version-min=14.0 -O2"
+
+curl -fsSL "https://downloads.sourceforge.net/project/lame/lame/$LAME_VERSION/lame-$LAME_VERSION.tar.gz" -o "$WORK/lame.tar.gz"
+tar -xzf "$WORK/lame.tar.gz" -C "$WORK"
+(
+  cd "$WORK/lame-$LAME_VERSION"
+  sed -i '' '/lame_init_old/d' include/libmp3lame.sym   # stale symbol that breaks linking on macOS
+  CFLAGS="$FLAGS" LDFLAGS="-arch $CLANG_ARCH" ./configure --prefix="$DEPS" \
+    --disable-shared --enable-static --disable-frontend --disable-decoder >/dev/null
+  make -j"$JOBS" >/dev/null
+  make install >/dev/null
+)
+
+curl -fsSL "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz" -o "$WORK/ffmpeg.tar.xz"
+tar -xJf "$WORK/ffmpeg.tar.xz" -C "$WORK"
+(
+  cd "$WORK/ffmpeg-$FFMPEG_VERSION"
+  ./configure --prefix="$DEPS" --arch="$CLANG_ARCH" --cc=clang \
+    --extra-cflags="$FLAGS -I$DEPS/include" --extra-ldflags="-arch $CLANG_ARCH -L$DEPS/lib" \
+    --disable-everything --disable-autodetect --disable-network --disable-doc --disable-debug \
+    --disable-shared --enable-static --disable-ffplay --enable-ffmpeg --enable-ffprobe \
+    --disable-avdevice --disable-swscale --enable-swresample --enable-libmp3lame \
+    --enable-protocol=file,pipe \
+    --enable-demuxer=mp3,aac,mov,wav,w64,ogg,flac,matroska,caf,aiff \
+    --enable-parser=mpegaudio,aac,aac_latm,flac,vorbis,opus \
+    --enable-decoder=mp3,mp3float,mp2,mp2float,aac,aac_latm,alac,flac,vorbis,opus,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,pcm_f64le,pcm_u8 \
+    --enable-encoder=libmp3lame,pcm_f32le,pcm_s16le \
+    --enable-muxer=mp3,f32le,s16le,wav,null \
+    --enable-filter=aresample,aformat,anull,pan,atrim,asetpts,abuffer,abuffersink,null,trim,format >/dev/null
+  make -j"$JOBS" >/dev/null
+  cp ffmpeg ffprobe "$OUT/bin/"
+  cp COPYING.LGPLv2.1 "$OUT/LICENSES/ffmpeg-LGPL-2.1.txt"
+)
+cp "$WORK/lame-$LAME_VERSION/COPYING" "$OUT/LICENSES/lame-LGPL.txt"
 for tool in ffmpeg ffprobe; do
-  if [ "$tool" = ffmpeg ]; then u="$FFMPEG_URL"; else u="$FFPROBE_URL"; fi
-  echo "$u"
-  curl -fsSL "$u" -o "$WORK/$tool.zip"
-  mkdir -p "$WORK/$tool"
-  unzip -oq "$WORK/$tool.zip" -d "$WORK/$tool"
-  found="$(find "$WORK/$tool" -type f -name "$tool" | head -n 1)"
-  if [ -z "$found" ]; then echo "no $tool in $u" >&2; exit 1; fi
-  cp "$found" "$OUT/bin/$tool"
-  chmod +x "$OUT/bin/$tool"
-  # A static build must not need Homebrew's libraries.
+  strip "$OUT/bin/$tool"
   if otool -L "$OUT/bin/$tool" | grep -Eq '/(opt/homebrew|usr/local)/'; then
     echo "$tool links to Homebrew libraries, not a static build" >&2; exit 1
   fi
   "$OUT/bin/$tool" -hide_banner -version | head -n 1
 done
-"$OUT/bin/ffmpeg" -hide_banner -L > "$OUT/LICENSES/ffmpeg.txt" 2>&1 || true
+"$OUT/bin/ffmpeg" -hide_banner -buildconf > "$OUT/LICENSES/ffmpeg-buildconf.txt" 2>&1 || true
 
 echo "== model"
 "$OUT/bin/quran-align" model --download --models-dir "$OUT/models"
@@ -105,11 +138,15 @@ Bundled with Quran Align Studio:
 - CPython $("$PY" -c 'import platform; print(platform.python_version())') from python-build-standalone ($url), PSF licence
 - quran-align and its Python dependencies, see python-packages.txt (MIT, BSD, Apache-2.0)
 - the Abdou/quran-asr-tiny model (MIT)
-- static ffmpeg and ffprobe from $FFMPEG_URL; their licence and configuration are in ffmpeg.txt
-  (source code: https://ffmpeg.org/download.html)
+- ffmpeg and ffprobe $FFMPEG_VERSION (LGPL 2.1, built from https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz
+  with the configuration in ffmpeg-buildconf.txt) and LAME $LAME_VERSION (LGPL), linked statically
 NOTE
 
 echo "== trim"
+"$PY" -m pip uninstall -y -q pip setuptools wheel 2>/dev/null || true
+ORT="$(echo "$OUT"/python/lib/python3*/site-packages/onnxruntime)"
+rm -rf "$ORT/transformers" "$ORT/quantization" "$ORT/tools"
+rm -rf "$OUT/python/include" "$OUT"/python/lib/python3*/config-* "$OUT"/python/lib/pkgconfig
 find "$OUT/python" -type d \( -name __pycache__ -o -name tests -o -name test -o -name idlelib -o -name tkinter \
   -o -name turtledemo -o -name ensurepip \) -prune -exec rm -rf {} +
 rm -rf "$OUT/python/lib/tcl"* "$OUT/python/lib/tk"* "$OUT/python/lib/itcl"* "$OUT/python/share" 2>/dev/null || true

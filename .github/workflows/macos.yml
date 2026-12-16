@@ -66,6 +66,16 @@ jobs:
             --out build/smoke/out --progress jsonl --verify | tee build/smoke/events.jsonl | tail -n 3
           build/engine/bin/quran-align validate build/smoke/out/data.json
           python3 -c "import json; d=json.load(open('build/smoke/out/data.json')); print(json.dumps(d['112:1'], ensure_ascii=False)[:400])"
+          # The trimmed ffmpeg: mp3 encoding (clips, --cut) and ffprobe.
+          build/engine/bin/ffmpeg -v error -y -ss 0.5 -i build/smoke/in/112001.mp3 -t 1 -c:a libmp3lame -b:a 64k build/smoke/clip.mp3
+          build/engine/bin/ffprobe -v error -show_entries format=duration -of csv=p=0 build/smoke/clip.mp3
+          # Surah mode and cutting: the four ayahs joined into one surah file (mp3 frames concatenate).
+          mkdir -p build/smoke/surah
+          cat build/smoke/in/112001.mp3 build/smoke/in/112002.mp3 build/smoke/in/112003.mp3 build/smoke/in/112004.mp3 > build/smoke/surah/112.mp3
+          env -i HOME="$HOME" PATH="/usr/bin:/bin" build/engine/bin/quran-align align build/smoke/surah/112.mp3 \
+            --out build/smoke/surah-out --cut --output both --progress text
+          ls build/smoke/surah-out build/smoke/surah-out/audio
+          build/engine/bin/quran-align validate build/smoke/surah-out/data.json
 
       - name: Build the .app (XcodeGen + xcodebuild, ad-hoc signed)
         run: |
@@ -98,4 +108,5 @@ jobs:
             macos/build/smoke/out/data.json
             macos/build/smoke/out/verify.json
             macos/build/smoke/events.jsonl
+            macos/build/smoke/surah-out/surah-data.json
           if-no-files-found: ignore
