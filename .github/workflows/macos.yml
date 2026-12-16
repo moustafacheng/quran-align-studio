@@ -79,6 +79,9 @@ jobs:
           "$APP/Contents/Resources/engine/bin/quran-align" --version
           codesign --verify --verbose=2 "$APP" || true
           du -sh "$APP"
+          echo "Largest parts of the bundled engine:"
+          du -sh "$APP"/Contents/Resources/engine/* "$APP"/Contents/Resources/engine/bin/* \
+            "$APP"/Contents/Resources/engine/python/lib/python3*/site-packages/* | sort -h | tail -n 15
           ditto -c -k --keepParent "$APP" build/QuranAlignStudio.zip
 
       - uses: actions/upload-artifact@v4
