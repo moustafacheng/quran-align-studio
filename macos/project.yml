@@ -1,0 +1,59 @@
+# XcodeGen spec for the full .app (https://github.com/yonaskolb/XcodeGen):
+#   brew install xcodegen && cd macos && xcodegen generate && open QuranAlignStudio.xcodeproj
+# The app's code lives in the Swift package next to this file; this only adds the bundle.
+name: QuranAlignStudio
+options:
+  bundleIdPrefix: com.moustafacheng
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+packages:
+  QuranAlignStudioPackage:
+    path: .
+settings:
+  base:
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+targets:
+  QuranAlignStudioApp:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/QuranAlignStudio
+    dependencies:
+      - package: QuranAlignStudioPackage
+        product: StudioCore
+    info:
+      path: Resources/Info.plist
+      properties:
+        CFBundleDisplayName: Quran Align Studio
+        CFBundleName: Quran Align Studio
+        LSApplicationCategoryType: public.app-category.developer-tools
+        LSMinimumSystemVersion: "14.0"
+        NSHumanReadableCopyright: MIT License
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Audio
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.audio, public.mp3]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.moustafacheng.QuranAlignStudio
+        PRODUCT_NAME: Quran Align Studio
+        # Not sandboxed: the app starts the quran-align engine (Python) and ffmpeg as
+        # child processes and reads/writes the folders the user picks.
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        COMBINE_HIDPI_IMAGES: YES
+    postBuildScripts:
+      - name: Embed bundled engine (if built)
+        basedOnDependencyAnalysis: false
+        script: |
+          # A bundled engine (see docs/engine.md) is built into macos/build/engine by
+          # scripts/build-engine.sh. Without it the app uses an installed quran-align.
+          if [ -d "${PROJECT_DIR}/build/engine" ]; then
+            rsync -a --delete "${PROJECT_DIR}/build/engine/" "${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/engine/"
+          fi

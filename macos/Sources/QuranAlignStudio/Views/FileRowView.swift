@@ -1,0 +1,272 @@
+import AppKit
+import StudioCore
+import SwiftUI
+
+/// One file in the queue. Its height never changes: every part (chips, both bars, the
+/// trailing status) has a slot from the start and only its content animates in.
+struct FileRowView: View {
+    var item: FileItem
+    var onReview: () -> Void
+    var onRetry: () -> Void
+    var onRemove: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 14) {
+            StatusIcon(item: item)
+                .frame(width: 34, height: 34)
+
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(item.name)
+                        .font(.body.weight(.medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 8)
+                    statusText
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .frame(minWidth: 120, alignment: .trailing)
+                }
+                chips
+                    .frame(height: 20, alignment: .leading)
+                bars
+            }
+
+            trailing
+                .frame(width: 92, alignment: .trailing)
+        }
+        .padding(.horizontal, 16)
+        .frame(height: Motion.rowHeight)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(.background.secondary.opacity(hovering ? 1 : 0.6))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(borderColor.opacity(0.35), lineWidth: item.isActive ? 1 : 0.5)
+        )
+        .contentShape(Rectangle())
+        .onHover { h in withAnimation(Motion.hover) { hovering = h } }
+        .contextMenu {
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
+            if item.review?.spots.isEmpty == false { Button("Review Spots…", action: onReview) }
+            if case .failed = item.state { Button("Try Again", action: onRetry) }
+            if !item.isActive { Divider(); Button("Remove from List", action: onRemove) }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: Parts
+
+    @ViewBuilder private var statusText: some View {
+        switch item.state {
+        case .waiting:
+            Text("Waiting")
+        case .converting:
+            HStack(spacing: 6) {
+                if let ayah = item.currentAyah { Text("Ayah \(ayah)").foregroundStyle(.tertiary) }
+                Text("\(percent(item.alignFraction))%")
+                    .contentTransition(.numericText(value: item.alignFraction))
+                    .motion(Motion.progress, value: percent(item.alignFraction), reduce: reduceMotion)
+            }
+        case .checking:
+            HStack(spacing: 6) {
+                Text("Self-check").foregroundStyle(Palette.verify)
+                Text("\(percent(item.verifyFraction))%")
+                    .contentTransition(.numericText(value: item.verifyFraction))
+                    .motion(Motion.progress, value: percent(item.verifyFraction), reduce: reduceMotion)
+            }
+        case .done:
+            Text(doneText)
+        case let .skipped(reason):
+            Text(reason.capitalizedFirst)
+        case let .failed(message):
+            Text(friendly(message)).foregroundStyle(Palette.failed).help(message)
+        case .stopped:
+            Text("Stopped")
+        }
+    }
+
+    private var doneText: String {
+        var parts: [String] = []
+        if let n = item.ayahCount { parts.append(n == 1 ? "1 ayah" : "\(n) ayahs") }
+        if let start = item.startedAt, let end = item.finishedAt {
+            parts.append(Duration.seconds(end.timeIntervalSince(start)).formatted(.units(allowed: [.minutes, .seconds], width: .narrow)))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder private var chips: some View {
+        HStack(spacing: 6) {
+            if item.state == .waiting {
+                Text(item.url.deletingLastPathComponent().lastPathComponent)
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            } else {
+                slot(item.layoutText, width: 70) { Chip(text: $0, symbol: item.layout == "surah" ? "book" : "text.alignright",
+                                                       tentative: item.chipsArePreliminary) }
+                slot(item.surahText, width: 66) { Chip(text: $0, symbol: "number", tentative: item.chipsArePreliminary) }
+                if item.basmala == true {
+                    Chip(text: "Basmala", symbol: "sparkles", tint: Palette.basmala)
+                        .transition(.scale(scale: 0.6).combined(with: .opacity))
+                } else if item.basmala == nil && item.isActive {
+                    ChipPlaceholder(width: 76)
+                }
+                if item.istiadha == true {
+                    Chip(text: "Isti'adha", symbol: "shield", tint: Palette.basmala)
+                        .transition(.scale(scale: 0.6).combined(with: .opacity))
+                }
+            }
+        }
+        .motion(Motion.appear, value: chipKey, reduce: reduceMotion)
+    }
+
+    /// A chip if the value is known, else a placeholder of the same height while running.
+    @ViewBuilder private func slot<C: View>(_ value: String?, width: CGFloat, @ViewBuilder chip: (String) -> C) -> some View {
+        if let value {
+            chip(value).transition(.scale(scale: 0.6).combined(with: .opacity))
+        } else if item.isActive {
+            ChipPlaceholder(width: width)
+        }
+    }
+
+    private var chipKey: String {
+        "\(item.layout ?? "")|\(item.surahs)|\(String(describing: item.basmala))|\(String(describing: item.istiadha))|\(item.chipsArePreliminary)"
+    }
+
+    private var bars: some View {
+        VStack(spacing: 4) {
+            ProgressTrack(fraction: item.alignFraction, tint: convertTint,
+                          active: item.state == .converting, height: 6, dimmed: item.state == .waiting)
+            // The self-check bar always has its slot, so turning the setting on or off never
+            // changes a row's height; it is invisible when this run has no self-check.
+            ProgressTrack(fraction: item.verifyFraction, tint: Palette.verify,
+                          active: item.state == .checking, height: 4, dimmed: item.state != .checking && item.verifyFraction == 0)
+                .opacity(item.selfCheck ? 1 : 0)
+        }
+    }
+
+    private var convertTint: Color {
+        if case .failed = item.state { return Palette.failed }
+        return Palette.convert
+    }
+
+    @ViewBuilder private var trailing: some View {
+        switch item.state {
+        case .done:
+            if let review = item.review, !review.spots.isEmpty {
+                Button(action: onReview) {
+                    Label(item.failureCount > 0 ? "Failed" : "Review \(item.flagCount)",
+                          systemImage: item.failureCount > 0 ? "xmark.octagon" : "ear")
+                }
+                .buttonStyle(.bordered)
+                .tint(item.failureCount > 0 ? Palette.failed : Palette.review)
+                .controlSize(.small)
+                .transition(.scale(scale: 0.8).combined(with: .opacity))
+            } else if item.verdict == "verified" {
+                Label("Verified", systemImage: "checkmark.seal.fill")
+                    .labelStyle(.titleAndIcon)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Palette.verified)
+                    .transition(.scale(scale: 0.8).combined(with: .opacity))
+            } else {
+                revealButton
+            }
+        case .failed, .stopped:
+            Button("Try Again", action: onRetry)
+                .controlSize(.small)
+        case .waiting, .skipped:
+            Button(action: onRemove) { Image(systemName: "xmark.circle.fill") }
+                .buttonStyle(.plain)
+                .foregroundStyle(.tertiary)
+                .opacity(hovering ? 1 : 0)
+                .help("Remove from the list")
+        case .converting, .checking:
+            EmptyView()
+        }
+    }
+
+    private var revealButton: some View {
+        Button {
+            if let folder = item.outputFolder { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+        } label: {
+            Image(systemName: "folder")
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .help("Show the output folder")
+    }
+
+    private var borderColor: Color {
+        switch item.state {
+        case .converting: return Palette.convert
+        case .checking: return Palette.verify
+        case .failed: return Palette.failed
+        default: return .secondary.opacity(0.4)
+        }
+    }
+
+    private func percent(_ f: Double) -> Int { Int((f * 100).rounded(.down)) }
+
+    /// "NothingHeard: 067.mp3: no ayah could..." -> "No ayah could ..."
+    private func friendly(_ message: String) -> String {
+        var m = message
+        if let colon = m.range(of: ": "), !m[..<colon.lowerBound].contains(" ") { m = String(m[colon.upperBound...]) }
+        if let colon = m.range(of: ": "), m[..<colon.lowerBound].hasSuffix(item.name) { m = String(m[colon.upperBound...]) }
+        return m.capitalizedFirst
+    }
+}
+
+/// The animated symbol at the start of a row.
+private struct StatusIcon: View {
+    var item: FileItem
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            Circle().fill(tint.opacity(0.14))
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(tint)
+                .symbolEffect(.variableColor.iterative.reversing, options: .repeating, isActive: item.isActive && !reduceMotion)
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .animation(Motion.appear, value: symbol)
+    }
+
+    private var symbol: String {
+        switch item.state {
+        case .waiting: return "waveform"
+        case .converting: return "waveform"
+        case .checking: return "checkmark.shield"
+        case .done:
+            if item.failureCount > 0 { return "xmark.octagon.fill" }
+            if item.flagCount > 0 { return "ear.fill" }
+            return item.verdict == "verified" ? "checkmark.seal.fill" : "checkmark.circle.fill"
+        case .skipped: return "arrow.uturn.forward"
+        case .failed: return "exclamationmark.triangle.fill"
+        case .stopped: return "stop.fill"
+        }
+    }
+
+    private var tint: Color {
+        switch item.state {
+        case .waiting, .skipped, .stopped: return .secondary
+        case .converting: return Palette.convert
+        case .checking: return Palette.verify
+        case .done:
+            if item.failureCount > 0 { return Palette.failed }
+            if item.flagCount > 0 { return Palette.review }
+            return Palette.verified
+        case .failed: return Palette.failed
+        }
+    }
+}
+
+extension String {
+    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
+}

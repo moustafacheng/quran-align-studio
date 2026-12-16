@@ -1,0 +1,39 @@
+name: macOS app
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths: ["macos/**", ".github/workflows/macos.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: macos
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.4.app || true
+          xcodebuild -version
+          swift --version
+      - name: Build (Swift package)
+        run: swift build
+      - name: Test StudioCore
+        run: swift test
+      - name: Build the .app (XcodeGen + xcodebuild, ad-hoc signed)
+        run: |
+          set -o pipefail
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -project QuranAlignStudio.xcodeproj -scheme QuranAlignStudioApp -configuration Release \
+            -derivedDataPath build/dd CODE_SIGN_IDENTITY=- build | tail -n 30
+          ditto -c -k --keepParent "build/dd/Build/Products/Release/Quran Align Studio.app" "build/QuranAlignStudio.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QuranAlignStudio-app
+          path: macos/build/QuranAlignStudio.zip
+          if-no-files-found: error

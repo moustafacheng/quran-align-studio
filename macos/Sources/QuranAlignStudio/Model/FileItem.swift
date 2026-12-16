@@ -1,0 +1,89 @@
+import Foundation
+import Observation
+import StudioCore
+
+/// One dropped audio file: one fixed-height row in the queue.
+@Observable
+@MainActor
+final class FileItem: Identifiable {
+    enum State: Equatable {
+        case waiting      // in the queue, its run has not reached it yet
+        case converting   // align phase
+        case checking     // verify phase
+        case done
+        case skipped(String)
+        case failed(String)
+        case stopped
+    }
+
+    let id = UUID()
+    let url: URL
+    var name: String { url.lastPathComponent }
+
+    var state: State = .waiting
+    var alignFraction: Double = 0
+    var verifyFraction: Double = 0
+    /// The run this file is in uses the self-check, so the row shows the second bar.
+    var selfCheck = false
+    var stage: String?
+    var currentAyah: String?
+
+    // Chips, from `detected` (preliminary first, then final)
+    var layout: String?
+    var surahs: [Int] = []
+    var basmala: Bool?
+    var istiadha: Bool?
+    var chipsArePreliminary = true
+
+    // Result
+    var ayahCount: Int?
+    var verdict: String?
+    var flagCount = 0
+    var failureCount = 0
+    var review: FileReview?
+    var outputFolder: URL?
+    var startedAt: Date?
+    var finishedAt: Date?
+
+    init(url: URL) { self.url = url.standardizedFileURL }
+
+    var isActive: Bool { state == .converting || state == .checking }
+    var isFinished: Bool {
+        switch state {
+        case .done, .skipped, .failed, .stopped: return true
+        default: return false
+        }
+    }
+
+    /// The surah chip's text: "Surah 67", "Surahs 1–3".
+    var surahText: String? {
+        guard let first = surahs.first else { return nil }
+        if surahs.count == 1 { return "Surah \(first)" }
+        return "Surahs \(first)–\(surahs.last!)"
+    }
+
+    var layoutText: String? {
+        switch layout {
+        case "ayah": return "Per ayah"
+        case "surah": return "Whole surah"
+        case "basmala": return "Basmala file"
+        default: return nil
+        }
+    }
+
+    func reset(selfCheck: Bool) {
+        state = .waiting
+        alignFraction = 0
+        verifyFraction = 0
+        self.selfCheck = selfCheck
+        stage = nil
+        currentAyah = nil
+        verdict = nil
+        flagCount = 0
+        failureCount = 0
+        review = nil
+        ayahCount = nil
+        startedAt = nil
+        finishedAt = nil
+    }
+}
