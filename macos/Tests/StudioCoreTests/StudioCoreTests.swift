@@ -44,9 +44,9 @@ final class EventTests: XCTestCase {
 
     func testArabicInSplitChunks() {
         var b = LineBuffer()
-        let line = Array("{\"message\": \"قُلْ\"}\n".utf8)
-        XCTAssertEqual(b.append(Data(line[..<14])), [])
-        let lines = b.append(Data(line[14...]))
+        let line = Array("{\"event\": \"error\", \"message\": \"قُلْ\"}\n".utf8)  // split inside the first letter
+        XCTAssertEqual(b.append(Data(line[..<32])), [])
+        let lines = b.append(Data(line[32...]))
         XCTAssertEqual(EngineEvent.parse(line: lines[0])?.message, "قُلْ")
     }
 }
