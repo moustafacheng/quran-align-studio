@@ -24,8 +24,10 @@ and runs the engine.
 
 ## Requirements
 
-- macOS 14 Sonoma or later; Xcode 16 to build
-- the quran-align engine, installed once:
+- macOS 14 Sonoma or later on Apple silicon; Xcode 16 to build
+- nothing else: the engine (Python, quran-align, ffmpeg, model) is bundled in the app.
+  To build that bundle yourself: `macos/scripts/build-engine.sh` (see
+  [docs/engine.md](../docs/engine.md)). Without it, a dev build uses an installed CLI:
 
   ```sh
   brew install ffmpeg pipx
@@ -51,8 +53,10 @@ cd macos && xcodegen generate && open QuranAlignStudio.xcodeproj
 ```
 
 CI ([.github/workflows/macos.yml](../.github/workflows/macos.yml)) builds both on a macOS
-runner, runs the tests and uploads an ad-hoc signed `Quran Align Studio.app` as an
-artifact. That app is not notarized: open it with right-click > Open the first time.
+runner, runs the tests, builds the bundled engine and tries it on real audio, and uploads an
+ad-hoc signed `Quran Align Studio.app` (engine inside) as an artifact. That app is not
+notarized: after unzipping, run
+`xattr -dr com.apple.quarantine "Quran Align Studio.app"`, then open it.
 
 ## Layout
 
@@ -77,5 +81,5 @@ file converted before with the same settings is skipped (the CLI's `--resume`).
 CI on a macOS runner is what builds and tests it. Not yet tried end to end with a real
 recitation, which needs the engine and its model on a Mac.
 
-Next: a bundled engine (docs/engine.md), a waveform in the review sheet, drag a finished row
+Next: Developer ID signing and notarization, Intel support, a waveform in the review sheet, drag a finished row
 out as its JSON, app icon.

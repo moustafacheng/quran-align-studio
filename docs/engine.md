@@ -10,7 +10,7 @@ download is the model, once.
 
 `EngineLocator` (macos/Sources/StudioCore/Engine.swift), in this order:
 
-1. **Bundled**: `Quran Align Studio.app/Contents/Resources/engine/bin/quran-align`, with
+1. **Bundled** (the default for releases): `Quran Align Studio.app/Contents/Resources/engine/bin/quran-align`, with
    ffmpeg in the same `bin/` and the model in `engine/models/*.onnx` (passed to the CLI as
    `QURAN_ALIGN_MODEL_FILE`, so it never downloads anything).
 2. **Custom path** set in Settings > Engine.
@@ -21,32 +21,41 @@ download is the model, once.
 The child process gets a PATH with Homebrew's folders (for ffmpeg) and `PYTHONUNBUFFERED=1`
 so progress lines arrive as they happen.
 
-## Choice for v0.1: installed CLI
+## Choice: bundle everything (decided by Lien, 2026-12-16)
 
-**Marked choice: the first version uses a user-installed CLI** (option 3), set up once with
+The app ships with its own engine, so it works right after download with nothing to install
+and nothing to fetch. About 150 MB is fine. The installed CLI (option 3) stays as a fallback
+for development.
 
-```sh
-brew install ffmpeg pipx
-pipx install git+https://github.com/moustafacheng/quran-align
-quran-align model --download     # or the app's "Download Model" button
-```
+[`macos/scripts/build-engine.sh`](../macos/scripts/build-engine.sh) fills `macos/build/engine/`
+and the Xcode build copies it into the app:
 
-Why: the engine is still changing quickly, its users are developers, and this keeps the
-app small and buildable without packaging Python. The app checks the engine at launch and
-shows what is missing with a button for the model download.
+| Part | Source |
+|---|---|
+| `python/` | relocatable CPython 3.12 from [python-build-standalone](https://github.com/astral-sh/python-build-standalone), with quran-align and its wheels (numpy, onnxruntime, quran-word-align) installed |
+| `bin/quran-align` | a small launcher: runs that Python with `-I -u -X utf8`, puts `bin/` first on PATH and points `QURAN_ALIGN_MODEL_FILE` at the bundled model |
+| `bin/ffmpeg`, `bin/ffprobe` | static macOS builds ([martin-riedl.de](https://ffmpeg.martin-riedl.de)); the script refuses builds that link Homebrew libraries |
+| `models/*.onnx` | the 19 MB model, fetched and SHA-256 checked by `quran-align model --download` at build time |
+| `LICENSES/` | what is bundled and under which licence |
 
-The code already prefers a bundled engine, so shipping one later needs no app change, only a
-build step that fills `macos/build/engine/` (the Xcode build copies it into the app if it
-exists):
+GitHub Actions builds it on an Apple silicon runner (cached per quran-align commit), runs the
+bundled engine on four real ayahs (Al-Ikhlas, Alafasy, from everyayah.com) with nothing else
+on PATH, checks the result with `quran-align validate`, then builds the app and uploads it.
 
-- a relocatable CPython from [python-build-standalone](https://github.com/astral-sh/python-build-standalone)
-  (arm64 and x86_64), with `quran-align` and its wheels (numpy, onnxruntime) installed into it;
-- a static ffmpeg build (LGPL or GPL, check the licence for redistribution);
-- the model file;
-- every Mach-O inside signed with the app's identity and the hardened runtime, then the app
-  notarized.
+Not done yet:
 
-Expect roughly 150 MB for the app. This step needs a Mac and has not been written yet.
+- **Intel Macs**: the engine is arm64 only. An x86_64 engine needs an Intel runner
+  (`ARCH=x86_64`) and a universal or second app.
+- **Signing**: everything is ad-hoc signed, which runs on Apple silicon but is not
+  notarized. A downloaded build needs right-click > Open, and macOS may block the engine
+  inside it until the quarantine flag is removed:
+  `xattr -dr com.apple.quarantine "/Applications/Quran Align Studio.app"`. A smooth download
+  needs an Apple Developer ID (paid account) to sign every binary with the hardened runtime
+  and notarize the app.
+- **Hosting**: CI artifacts last 90 days. Releases can go on GitHub Releases, or Cloudflare R2
+  if they outgrow that.
+- **Licences**: ffmpeg is GPL in that build; shipping it as a separate program next to the MIT
+  app is fine, with its licence and a pointer to its source (in `LICENSES/`).
 
 ## Stopping
 

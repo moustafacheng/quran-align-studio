@@ -100,9 +100,16 @@ public enum EngineLocator {
         return env
     }
 
+    /// ffmpeg's path, when both ffmpeg and ffprobe (the engine uses both) are on PATH.
     public static func findFFmpeg(environment: [String: String]) -> String? {
+        guard let ffmpeg = findTool("ffmpeg", environment: environment),
+              findTool("ffprobe", environment: environment) != nil else { return nil }
+        return ffmpeg
+    }
+
+    public static func findTool(_ name: String, environment: [String: String]) -> String? {
         for folder in (environment["PATH"] ?? "").split(separator: ":") {
-            let path = "\(folder)/ffmpeg"
+            let path = "\(folder)/\(name)"
             if FileManager.default.isExecutableFile(atPath: path) { return path }
         }
         return nil
@@ -122,7 +129,7 @@ public struct EngineHealth: Equatable, Sendable {
     public var problem: String? {
         if location == nil { return "The quran-align engine was not found." }
         if version == nil { return "The quran-align engine did not start." }
-        if ffmpegPath == nil { return "ffmpeg was not found. Install it with: brew install ffmpeg" }
+        if ffmpegPath == nil { return "ffmpeg or ffprobe was not found. Install them with: brew install ffmpeg" }
         if !modelPresent { return "The model has not been downloaded yet (19 MB, once)." }
         return nil
     }

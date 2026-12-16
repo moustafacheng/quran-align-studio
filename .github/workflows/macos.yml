@@ -6,24 +6,67 @@ on:
   pull_request:
     paths: ["macos/**", ".github/workflows/macos.yml"]
   workflow_dispatch:
+    inputs:
+      quran_align_ref:
+        description: quran-align branch, tag or commit to bundle
+        default: main
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-15   # Apple silicon: the bundled engine is arm64
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: macos
+        shell: bash
+    env:
+      QURAN_ALIGN_REF: ${{ inputs.quran_align_ref || 'main' }}
     steps:
       - uses: actions/checkout@v4
+
       - name: Toolchain
         run: |
           sudo xcode-select -s /Applications/Xcode_16.4.app || true
           xcodebuild -version
           swift --version
+
       - name: Build (Swift package)
         run: swift build
+
       - name: Test StudioCore
         run: swift test
+
+      - name: quran-align commit
+        id: engine-ref
+        run: echo "sha=$(git ls-remote https://github.com/moustafacheng/quran-align "$QURAN_ALIGN_REF" | head -n1 | cut -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the bundled engine
+        id: engine-cache
+        uses: actions/cache@v4
+        with:
+          path: macos/build/engine
+          key: engine-arm64-${{ steps.engine-ref.outputs.sha }}-${{ hashFiles('macos/scripts/build-engine.sh') }}
+
+      - name: Build the bundled engine (Python, quran-align, ffmpeg, model)
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          QURAN_ALIGN_SPEC: git+https://github.com/moustafacheng/quran-align@${{ steps.engine-ref.outputs.sha }}
+        run: scripts/build-engine.sh
+
+      - name: Smoke test the engine on real audio (Al-Ikhlas, Alafasy)
+        run: |
+          set -o pipefail
+          mkdir -p build/smoke/in
+          for a in 001 002 003 004; do
+            curl -fsSL "https://everyayah.com/data/Alafasy_128kbps/112$a.mp3" -o "build/smoke/in/112$a.mp3"
+          done
+          # Only the bundled bin/ on PATH: proves the app needs nothing installed.
+          env -i HOME="$HOME" PATH="/usr/bin:/bin" build/engine/bin/quran-align align build/smoke/in \
+            --out build/smoke/out --progress jsonl --verify | tee build/smoke/events.jsonl | tail -n 3
+          build/engine/bin/quran-align validate build/smoke/out/data.json
+          python3 -c "import json; d=json.load(open('build/smoke/out/data.json')); print(json.dumps(d['112:1'], ensure_ascii=False)[:400])"
+
       - name: Build the .app (XcodeGen + xcodebuild, ad-hoc signed)
         run: |
           set -o pipefail
@@ -31,9 +74,25 @@ jobs:
           xcodegen generate
           xcodebuild -project QuranAlignStudio.xcodeproj -scheme QuranAlignStudioApp -configuration Release \
             -derivedDataPath build/dd CODE_SIGN_IDENTITY=- build | tail -n 30
-          ditto -c -k --keepParent "build/dd/Build/Products/Release/Quran Align Studio.app" "build/QuranAlignStudio.zip"
+          APP="build/dd/Build/Products/Release/Quran Align Studio.app"
+          test -x "$APP/Contents/Resources/engine/bin/quran-align"
+          "$APP/Contents/Resources/engine/bin/quran-align" --version
+          codesign --verify --verbose=2 "$APP" || true
+          du -sh "$APP"
+          ditto -c -k --keepParent "$APP" build/QuranAlignStudio.zip
+
       - uses: actions/upload-artifact@v4
         with:
           name: QuranAlignStudio-app
           path: macos/build/QuranAlignStudio.zip
           if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-test-output
+          path: |
+            macos/build/smoke/out/data.json
+            macos/build/smoke/out/verify.json
+            macos/build/smoke/events.jsonl
+          if-no-files-found: ignore
