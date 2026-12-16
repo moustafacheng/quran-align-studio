@@ -25,25 +25,25 @@ final class FileItem: Identifiable {
     var verifyFraction: Double = 0
     /// The run this file is in uses the self-check, so the row shows the second bar.
     var selfCheck = false
-    var stage: String?
-    var currentAyah: String?
+    var stage: String? = nil
+    var currentAyah: String? = nil
 
     // Chips, from `detected` (preliminary first, then final)
-    var layout: String?
+    var layout: String? = nil
     var surahs: [Int] = []
-    var basmala: Bool?
-    var istiadha: Bool?
+    var basmala: Bool? = nil
+    var istiadha: Bool? = nil
     var chipsArePreliminary = true
 
     // Result
-    var ayahCount: Int?
-    var verdict: String?
+    var ayahCount: Int? = nil
+    var verdict: String? = nil
     var flagCount = 0
     var failureCount = 0
-    var review: FileReview?
-    var outputFolder: URL?
-    var startedAt: Date?
-    var finishedAt: Date?
+    var review: FileReview? = nil
+    var outputFolder: URL? = nil
+    var startedAt: Date? = nil
+    var finishedAt: Date? = nil
 
     init(url: URL) { self.url = url.standardizedFileURL }
 
