@@ -209,6 +209,21 @@ final class FormatSpecTests: XCTestCase {
     }
 }
 
+final class AudioExtractorTests: XCTestCase {
+    func testVideosAndWhereTheirAudioGoes() {
+        XCTAssertTrue(AudioExtractor.isVideo(URL(fileURLWithPath: "/a/067.MP4")))
+        XCTAssertTrue(AudioExtractor.isVideo(URL(fileURLWithPath: "/a/clip.mov")))
+        XCTAssertFalse(AudioExtractor.isVideo(URL(fileURLWithPath: "/a/067.mp3")))
+        let mp3 = AudioExtractor.destination(for: URL(fileURLWithPath: "/v/067.mp4"), in: URL(fileURLWithPath: "/out"))
+        XCTAssertEqual(mp3.path, "/out/067.mp3")   // keeps the name, so 067 still says surah 67
+        let args = AudioExtractor.arguments(video: URL(fileURLWithPath: "/v/067.mp4"), mp3: mp3)
+        XCTAssertEqual(args[args.firstIndex(of: "-map")! + 1], "0:a:0")
+        XCTAssertEqual(args[args.firstIndex(of: "-c:a")! + 1], "libmp3lame")
+        XCTAssertEqual(args[args.firstIndex(of: "-b:a")! + 1], "128k")   // CBR: exact seeking in players
+        XCTAssertEqual(args.last, "/out/067.mp3")
+    }
+}
+
 final class ReviewTests: XCTestCase {
     func testReadsVerifyFromARecordAndFindsClips() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

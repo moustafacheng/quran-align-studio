@@ -60,23 +60,24 @@ final class StudioModel {
             guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
             if isDir.boolValue {
                 let children = (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)) ?? []
-                found += children.filter { Self.audioExtensions.contains($0.pathExtension.lowercased()) }
+                found += children.filter { Self.audioExtensions.contains($0.pathExtension.lowercased()) || AudioExtractor.isVideo($0) }
                     .sorted { $0.lastPathComponent < $1.lastPathComponent }
-            } else if Self.audioExtensions.contains(url.pathExtension.lowercased()) {
+            } else if Self.audioExtensions.contains(url.pathExtension.lowercased()) || AudioExtractor.isVideo(url) {
                 found.append(url)
             } else {
                 ignored += 1
             }
         }
         if ignored > 0 {
-            warnings.append(ignored == 1 ? "1 dropped file is not audio and was left out."
-                                         : "\(ignored) dropped files are not audio and were left out.")
+            warnings.append(ignored == 1 ? "1 dropped file is not audio or video and was left out."
+                                         : "\(ignored) dropped files are not audio or video and were left out.")
         }
-        let known = Set(items.filter { !$0.isFinished }.map(\.url.path))
+        let known = Set(items.filter { !$0.isFinished }.map(\.source.path))
         for url in found where !known.contains(url.standardizedFileURL.path) {
-            if let old = items.first(where: { $0.url.path == url.standardizedFileURL.path }) {
+            if let old = items.first(where: { $0.source.path == url.standardizedFileURL.path }) {
                 old.reset(selfCheck: selfCheck)  // dropped again after it finished: convert again
                 old.forceReconvert = true
+                old.audioReady = false           // and take the audio out of a video again
             } else {
                 items.append(FileItem(url: url))
             }
@@ -117,9 +118,19 @@ final class StudioModel {
     // MARK: - Running
 
     var canStart: Bool { health.isReady && outputFolder != nil }
+    private(set) var isExtracting = false
 
     func startIfReady() {
-        guard !isRunning, canStart, let outputFolder, let engine = health.location else { return }
+        guard !isRunning, !isExtracting, canStart, let outputFolder, let engine = health.location else { return }
+        // Videos first give their audio as mp3s in the output folder, one at a time; the
+        // engine then aligns those mp3s with the rest.
+        let videos = items.filter {
+            $0.state == .waiting && $0.isVideo && !($0.audioReady && $0.audioFolder == outputFolder)
+        }
+        if !videos.isEmpty {
+            extractAudio(from: videos, into: outputFolder, engine: engine)
+            return
+        }
         let waiting = items.filter { $0.state == .waiting }
         guard !waiting.isEmpty else { return }
         // Files asked for again run on their own, without --resume, so they are not skipped
@@ -165,14 +176,46 @@ final class StudioModel {
     func stop() {
         stopRequested = true
         runner?.stop()
+        extractTask?.cancel()
+    }
+
+    private var extractTask: Task<Void, Never>?
+
+    private func extractAudio(from videos: [FileItem], into folder: URL, engine: EngineLocation) {
+        isExtracting = true
+        stopRequested = false
+        extractTask = Task { @MainActor in
+            for item in videos where !Task.isCancelled {
+                guard item.state == .waiting else { continue }
+                item.state = .extracting
+                item.extractFraction = 0
+                item.startedAt = .now
+                let mp3 = AudioExtractor.destination(for: item.source, in: folder)
+                do {
+                    try await AudioExtractor.extract(video: item.source, to: mp3, engine: engine) { f in
+                        Task { @MainActor in item.extractFraction = max(item.extractFraction, f) }
+                    }
+                    item.url = mp3.standardizedFileURL
+                    item.audioReady = true
+                    item.audioFolder = folder
+                    item.state = .waiting
+                } catch {
+                    item.state = .failed((error as? AudioExtractor.Failure)?.message ?? error.localizedDescription)
+                    item.finishedAt = .now
+                }
+            }
+            isExtracting = false
+            extractTask = nil
+            if !stopRequested { startIfReady() }
+        }
     }
 
     /// For quitting: stops the run and waits (up to 20 s) until the engine has saved what
     /// is done and exited.
     func stopAndWait() async {
-        guard isRunning else { return }
+        guard isRunning || isExtracting else { return }
         stop()
-        for _ in 0..<200 where isRunning {
+        for _ in 0..<200 where isRunning || isExtracting {
             try? await Task.sleep(for: .milliseconds(100))
         }
     }
@@ -182,7 +225,7 @@ final class StudioModel {
         let path = URL(fileURLWithPath: file).standardizedFileURL.path
         if let item = runItems[path] { return item }
         let name = URL(fileURLWithPath: file).lastPathComponent
-        return runItems.values.first { $0.name == name }
+        return runItems.values.first { $0.url.lastPathComponent == name }
     }
 
     private func handle(_ output: RunnerOutput) {

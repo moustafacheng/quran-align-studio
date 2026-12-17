@@ -52,7 +52,10 @@ struct FileRowView: View {
         .contentShape(Rectangle())
         .onHover { h in withAnimation(Motion.hover) { hovering = h } }
         .contextMenu {
-            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([item.source]) }
+            if item.isVideo && item.audioReady {
+                Button("Show Extracted mp3") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
+            }
             if item.flagCount + item.failureCount > 0 { Button("Review Spots…", action: onReview) }
             if item.isFinished { Button(item.state == .done ? "Convert Again" : "Try Again", action: onRetry) }
             if !item.isActive {
@@ -68,7 +71,14 @@ struct FileRowView: View {
     @ViewBuilder private var statusText: some View {
         switch item.state {
         case .waiting:
-            Text("Waiting")
+            Text(item.isVideo && !item.audioReady ? "Waiting · audio from video" : "Waiting")
+        case .extracting:
+            HStack(spacing: 6) {
+                Text("Taking audio from video").foregroundStyle(.tertiary)
+                Text("\(percent(item.extractFraction))%")
+                    .contentTransition(.numericText(value: item.extractFraction))
+                    .motion(Motion.progress, value: percent(item.extractFraction), reduce: reduceMotion)
+            }
         case .converting:
             HStack(spacing: 6) {
                 if let ayah = item.currentAyah { Text("Ayah \(ayah)").foregroundStyle(.tertiary) }
@@ -105,8 +115,11 @@ struct FileRowView: View {
 
     @ViewBuilder private var chips: some View {
         HStack(spacing: 6) {
-            if item.state == .waiting {
-                Text(item.url.deletingLastPathComponent().lastPathComponent)
+            if item.isVideo {
+                Chip(text: "From video", symbol: "film", tint: .secondary)
+            }
+            if item.state == .waiting || item.state == .extracting {
+                Text(item.source.deletingLastPathComponent().lastPathComponent)
                     .font(.caption)
                     .foregroundStyle(.tertiary)
             } else {
@@ -143,8 +156,11 @@ struct FileRowView: View {
 
     private var bars: some View {
         VStack(spacing: 4) {
-            ProgressTrack(fraction: item.alignFraction, tint: convertTint,
-                          active: item.state == .converting, height: 6, dimmed: item.state == .waiting)
+            // While a video's audio is taken out, the same bar shows that, in grey; it then
+            // starts again from zero, in blue, for the alignment.
+            ProgressTrack(fraction: item.state == .extracting ? item.extractFraction : item.alignFraction,
+                          tint: item.state == .extracting ? .secondary : convertTint,
+                          active: item.isActive && item.state != .checking, height: 6, dimmed: item.state == .waiting)
             // The self-check bar always has its slot, so turning the setting on or off never
             // changes a row's height; it is invisible when this run has no self-check.
             ProgressTrack(fraction: item.verifyFraction, tint: Palette.verify,
@@ -188,7 +204,7 @@ struct FileRowView: View {
                 .foregroundStyle(.tertiary)
                 .opacity(hovering ? 1 : 0)
                 .help("Remove from the list")
-        case .converting, .checking:
+        case .converting, .checking, .extracting:
             EmptyView()
         }
     }
@@ -246,7 +262,8 @@ private struct StatusIcon: View {
 
     private var symbol: String {
         switch item.state {
-        case .waiting: return "waveform"
+        case .waiting: return item.isVideo ? "film" : "waveform"
+        case .extracting: return "film"
         case .converting: return "waveform"
         case .checking: return "checkmark.shield"
         case .done:
@@ -261,7 +278,7 @@ private struct StatusIcon: View {
 
     private var tint: Color {
         switch item.state {
-        case .waiting, .skipped, .stopped: return .secondary
+        case .waiting, .skipped, .stopped, .extracting: return .secondary
         case .converting: return Palette.convert
         case .checking: return Palette.verify
         case .done:

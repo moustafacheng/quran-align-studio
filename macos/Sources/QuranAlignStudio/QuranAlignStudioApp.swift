@@ -41,7 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Quitting during a run asks first, then lets the engine save the files already done
     /// instead of leaving it running on its own.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let model, model.isRunning else { return .terminateNow }
+        guard let model, model.isRunning || model.isExtracting else { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = "Stop converting and quit?"
         alert.informativeText = "Files already converted are saved. Files still converting will need to be converted again."

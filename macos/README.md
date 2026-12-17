@@ -1,6 +1,6 @@
 # Quran Align Studio for macOS
 
-Drag one recitation mp3 or a whole folder onto the window. Each file becomes a row that
+Drag one recitation mp3, a video (mp4, mov, mkv, webm), or a whole folder onto the window. Each file becomes a row that
 converts on its own:
 
 - **Chips** appear as soon as the engine knows them: per-ayah or whole-surah audio, which
@@ -16,6 +16,9 @@ converts on its own:
   (sample timings) in your format; saved formats join the menu.
 - **Output folder** of your choice. JSON only by default; cutting surah recordings into
   per-ayah mp3s is a setting.
+- **Videos**: the audio track is saved as `OUT/<name>.mp3` (128 kbps constant bitrate, so
+  players seek exactly), shown on the row as its own grey step, and that mp3 is aligned, so
+  `audio_url` points at it.
 - Rows have a fixed height and every part has its slot from the start, so nothing jumps as
   results arrive. Motion follows the system's *Reduce motion* setting.
 

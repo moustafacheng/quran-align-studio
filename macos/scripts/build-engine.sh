@@ -110,9 +110,9 @@ tar -xJf "$WORK/ffmpeg.tar.xz" -C "$WORK"
     --disable-shared --enable-static --disable-ffplay --enable-ffmpeg --enable-ffprobe \
     --disable-avdevice --disable-swscale --enable-swresample --enable-libmp3lame \
     --enable-protocol=file,pipe \
-    --enable-demuxer=mp3,aac,mov,wav,w64,ogg,flac,matroska,caf,aiff \
-    --enable-parser=mpegaudio,aac,aac_latm,flac,vorbis,opus \
-    --enable-decoder=mp3,mp3float,mp2,mp2float,aac,aac_latm,alac,flac,vorbis,opus,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,pcm_f64le,pcm_u8 \
+    --enable-demuxer=mp3,aac,mov,wav,w64,ogg,flac,matroska,caf,aiff,avi,ac3,eac3 \
+    --enable-parser=mpegaudio,aac,aac_latm,flac,vorbis,opus,ac3 \
+    --enable-decoder=mp3,mp3float,mp2,mp2float,aac,aac_latm,alac,flac,vorbis,opus,ac3,eac3,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,pcm_f64le,pcm_u8 \
     --enable-encoder=libmp3lame,pcm_f32le,pcm_s16le \
     --enable-muxer=mp3,pcm_f32le,pcm_s16le,wav,null \
     --enable-filters --enable-bsfs >/dev/null   # all filters/bsfs: small, and the ffmpeg CLI inserts several itself
@@ -169,7 +169,8 @@ while IFS= read -r -d '' f; do
 done < <(find "$OUT" -type f -print0)
 
 echo "== check"
-# ffmpeg and ffprobe, with the same commands quran-word-align and quran-align run.
+# ffmpeg and ffprobe, with the same commands quran-word-align, quran-align and the app
+# (audio out of a video) run.
 T="$HERE/build/engine-check"; rm -rf "$T"; mkdir -p "$T"
 "$PY" -I -c 'import math, struct, sys, wave
 w = wave.open(sys.argv[1], "wb"); w.setnchannels(2); w.setsampwidth(2); w.setframerate(44100)
@@ -180,6 +181,12 @@ w.close()' "$T/tone.wav"
 "$OUT/bin/ffmpeg" -v error -f mp3 -i "$T/tone.mp3" -af "pan=mono|c0=c0" -ar 16000 -f f32le - > "$T/left.raw"
 "$OUT/bin/ffmpeg" -v error -y -ss 0.2 -i "$T/tone.mp3" -ss 0.1 -t 0.5 -map_metadata -1 -vn -c:a libmp3lame -b:a 64k "$T/clip.mp3"
 "$OUT/bin/ffprobe" -v error -show_entries format=duration,bit_rate -of json "$T/clip.mp3" | tr -d '\n '; echo
+if command -v afconvert >/dev/null; then   # an mp4 (AAC) like a phone video's audio track
+  afconvert -f mp4f -d aac "$T/tone.wav" "$T/video.mp4"
+  "$OUT/bin/ffmpeg" -hide_banner -nostdin -v error -y -i "$T/video.mp4" -map 0:a:0 -vn -sn -dn -map_metadata -1 \
+    -c:a libmp3lame -b:a 128k -progress pipe:1 -nostats "$T/from-video.mp3" | grep -E '^progress='
+  "$OUT/bin/ffprobe" -v error -show_entries format=duration -of csv=p=0 "$T/from-video.mp3"
+fi
 # 1 s at 16 kHz, float32, is 64000 bytes.
 test "$(wc -c < "$T/mono.raw")" -gt 50000 || { echo "ffmpeg decoded too little" >&2; exit 1; }
 rm -rf "$T"

@@ -138,18 +138,18 @@ struct ContentView: View {
                 let panel = NSOpenPanel()
                 panel.allowsMultipleSelection = true
                 panel.canChooseDirectories = true
-                panel.allowedContentTypes = [.audio]
+                panel.allowedContentTypes = [.audio, .movie]
                 if panel.runModal() == .OK { accept(panel.urls) }
             } label: {
                 Label("Add Files", systemImage: "plus")
             }
-            .help("Add mp3 files or folders")
+            .help("Add audio or video files, or folders")
         }
         ToolbarItem(placement: .principal) {
             FormatPicker(onCustom: { editingFormat = true })
         }
         ToolbarItemGroup(placement: .primaryAction) {
-            if model.isRunning {
+            if model.isRunning || model.isExtracting {
                 Button { model.stop() } label: { Label("Stop", systemImage: "stop.fill") }
                     .help("Stop after saving what is done")
             } else if model.waitingCount > 0 {
@@ -186,9 +186,9 @@ private struct EmptyDropView: View {
                     .contentTransition(.symbolEffect(.replace))
             }
             .scaleEffect(targeted && !reduceMotion ? 1.06 : 1)
-            Text("Drop recitation audio here")
+            Text("Drop recitation audio or video here")
                 .font(.title3.weight(.semibold))
-            Text("One mp3 or a whole folder. Per-ayah files (002255.mp3) and whole surahs (067.mp3) both work.\nEverything stays on this Mac.")
+            Text("One file or a whole folder. Per-ayah files (002255.mp3) and whole surahs (067.mp3) both work; from a video (mp4, mov) the audio is saved as an mp3 next to the timings.\nEverything stays on this Mac.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: 420)

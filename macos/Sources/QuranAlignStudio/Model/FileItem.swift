@@ -8,6 +8,7 @@ import StudioCore
 final class FileItem: Identifiable {
     enum State: Equatable {
         case waiting      // in the queue, its run has not reached it yet
+        case extracting   // a video: its audio is being saved as mp3 first
         case converting   // align phase
         case checking     // verify phase
         case done
@@ -17,8 +18,16 @@ final class FileItem: Identifiable {
     }
 
     let id = UUID()
-    let url: URL
-    var name: String { url.lastPathComponent }
+    /// What the user dropped: an audio file, or a video.
+    let source: URL
+    /// The audio the engine aligns: `source`, or the mp3 taken out of a video.
+    var url: URL
+    var name: String { source.lastPathComponent }
+    var isVideo: Bool { AudioExtractor.isVideo(source) }
+    /// For a video: the mp3 has been saved (into `audioFolder`).
+    var audioReady = false
+    var audioFolder: URL? = nil
+    var extractFraction: Double = 0
 
     var state: State = .waiting
     var alignFraction: Double = 0
@@ -49,9 +58,12 @@ final class FileItem: Identifiable {
     var startedAt: Date? = nil
     var finishedAt: Date? = nil
 
-    init(url: URL) { self.url = url.standardizedFileURL }
+    init(url: URL) {
+        source = url.standardizedFileURL
+        self.url = source
+    }
 
-    var isActive: Bool { state == .converting || state == .checking }
+    var isActive: Bool { state == .converting || state == .checking || state == .extracting }
     var isFinished: Bool {
         switch state {
         case .done, .skipped, .failed, .stopped: return true
