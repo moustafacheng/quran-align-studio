@@ -180,7 +180,7 @@ w.close()' "$T/tone.wav"
 "$OUT/bin/ffmpeg" -v error -f mp3 -i "$T/tone.mp3" -af "pan=mono|c0=c0" -ar 16000 -f f32le - > "$T/left.raw"
 "$OUT/bin/ffmpeg" -v error -y -ss 0.2 -i "$T/tone.mp3" -ss 0.1 -t 0.5 -map_metadata -1 -vn -c:a libmp3lame -b:a 64k "$T/clip.mp3"
 "$OUT/bin/ffprobe" -v error -show_entries format=duration,bit_rate -of json "$T/clip.mp3" | tr -d '\n '; echo
-test "$(wc -c < "$T/mono.raw")" -gt 100000 || { echo "ffmpeg decoded too little" >&2; exit 1; }
+test "$(wc -c < "$T/mono.raw")" -gt 50000   # 1 s at 16 kHz, float32: 64000 bytes || { echo "ffmpeg decoded too little" >&2; exit 1; }
 rm -rf "$T"
 "$OUT/bin/quran-align" --version
 "$OUT/bin/quran-align" model
