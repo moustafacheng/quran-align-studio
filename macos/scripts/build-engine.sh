@@ -103,6 +103,7 @@ curl -fsSL "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz" -o "$WORK
 tar -xJf "$WORK/ffmpeg.tar.xz" -C "$WORK"
 (
   cd "$WORK/ffmpeg-$FFMPEG_VERSION"
+  # Component names, not format names: the f32le output format is the pcm_f32le muxer.
   ./configure --prefix="$DEPS" --arch="$CLANG_ARCH" --cc=clang \
     --extra-cflags="$FLAGS -I$DEPS/include" --extra-ldflags="-arch $CLANG_ARCH -L$DEPS/lib" \
     --disable-everything --disable-autodetect --disable-network --disable-doc --disable-debug \
@@ -113,7 +114,7 @@ tar -xJf "$WORK/ffmpeg.tar.xz" -C "$WORK"
     --enable-parser=mpegaudio,aac,aac_latm,flac,vorbis,opus \
     --enable-decoder=mp3,mp3float,mp2,mp2float,aac,aac_latm,alac,flac,vorbis,opus,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,pcm_f64le,pcm_u8 \
     --enable-encoder=libmp3lame,pcm_f32le,pcm_s16le \
-    --enable-muxer=mp3,pcm_f32le,pcm_s16le,wav,null   # PCM muxers are named pcm_* in configure (format f32le) \
+    --enable-muxer=mp3,pcm_f32le,pcm_s16le,wav,null \
     --enable-filters --enable-bsfs >/dev/null   # all filters/bsfs: small, and the ffmpeg CLI inserts several itself
   make -j"$JOBS" >/dev/null
   cp ffmpeg ffprobe "$OUT/bin/"
