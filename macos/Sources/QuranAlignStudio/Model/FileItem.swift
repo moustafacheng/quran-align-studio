@@ -79,6 +79,22 @@ final class FileItem: Identifiable {
         return "Surahs \(first)–\(surahs.last!)"
     }
 
+    /// Finished with timings in the output folder (now or from an earlier run), so the
+    /// preview can play it with its text.
+    var canPreview: Bool {
+        guard outputFolder != nil, layout != "basmala" else { return false }
+        switch state {
+        case .done: return (ayahCount ?? 1) > 0
+        case .skipped: return true
+        default: return false
+        }
+    }
+
+    var previewRequest: PreviewRequest? {
+        guard canPreview, let outputFolder else { return nil }
+        return PreviewRequest(audio: url, outputFolder: outputFolder, title: name)
+    }
+
     var layoutText: String? {
         switch layout {
         case "ayah": return "Per ayah"

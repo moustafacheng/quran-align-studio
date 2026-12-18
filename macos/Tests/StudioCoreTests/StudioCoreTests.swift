@@ -248,3 +248,104 @@ final class ReviewTests: XCTestCase {
         try? FileManager.default.removeItem(at: dir)
     }
 }
+
+final class PreviewTests: XCTestCase {
+    func testAyahFileWithBasmalaAndARepeat() throws {
+        let json = try JSONValue.parse("""
+        {"1:1": {"surah": 1, "ayah": 1, "duration_ms": 9000,
+          "segments": [{"w": 1, "s": 4000, "e": 4600, "t": "بِسْمِ"}, {"w": 2, "s": 4600, "e": 5200, "t": "ٱللَّهِ"},
+                       {"w": 1, "s": 6000, "e": 6500, "t": "بِسْمِ"}],
+          "repeats": [{"segments": [{"w": 2, "s": 6500, "e": 7000, "t": "ٱللَّهِ"}]}],
+          "istiadha": {"segments": [{"w": 1, "s": 0, "e": 700}, {"w": 2, "s": 700, "e": 1300}]}}}
+        """)
+        let doc = try XCTUnwrap(PreviewLoader.ayahDocument(json))
+        XCTAssertEqual(doc.blocks.map(\.kind), [.istiadha, .ayah])
+        XCTAssertEqual(doc.blocks[0].words.map(\.text), ["أَعُوذُ", "بِٱللَّهِ"])   // the engine has no text for it
+        let ayah = doc.blocks[1]
+        XCTAssertEqual(ayah.words.map(\.number), [1, 2])                              // heard twice, shown once
+        XCTAssertEqual(ayah.words[0].readings, [4000...4600, 6000...6500])
+        XCTAssertEqual(ayah.words[1].readings, [4600...5200, 6500...7000])
+        XCTAssertEqual(doc.durationMs, 9000)
+        XCTAssertEqual(doc.blockIndex(at: 2000), 0)    // in the pause after the Isti'adha
+        XCTAssertEqual(doc.blockIndex(at: 6200), 1)
+        XCTAssertEqual(doc.word(at: 6700)?.number, 2)
+    }
+
+    func testSurahRecordingInTimeOrder() throws {
+        let json = try JSONValue.parse("""
+        {"112": {"surah": 112, "duration_ms": 20000,
+          "basmala": {"segments": [{"w": 1, "s": 0, "e": 500, "t": "بِسْمِ"}]},
+          "ayahs": [{"ayah": 2, "segments": [{"w": 1, "s": 3000, "e": 3500, "t": "ٱللَّهُ"}]},
+                    {"ayah": 1, "segments": [{"w": 1, "s": 1000, "e": 1400, "t": "قُلْ"}]}]}}
+        """)
+        let doc = try XCTUnwrap(PreviewLoader.surahDocument(json))
+        XCTAssertEqual(doc.blocks.map(\.key), ["112:basmala", "112:1", "112:2"])
+        XCTAssertEqual(doc.durationMs, 20000)
+        XCTAssertNil(PreviewLoader.surahDocument(try JSONValue.parse("{}")))
+    }
+
+    func testWordLookGoesGreyGoldWhite() {
+        let r = [1000...2000]
+        XCTAssertEqual(WordLook.at(500, readings: r), WordLook(read: 0, gold: 0))
+        XCTAssertEqual(WordLook.at(1500, readings: r), WordLook(read: 1, gold: 1))
+        let after = WordLook.at(2000 + WordLook.fadeOutMs + 1, readings: r)
+        XCTAssertEqual(after.read, 1)
+        XCTAssertEqual(after.gold, 0)
+        let fading = WordLook.at(2100, readings: r)
+        XCTAssertTrue(fading.gold > 0 && fading.gold < 1)
+        // A repeat lights it gold again.
+        XCTAssertEqual(WordLook.at(3500, readings: [1000...2000, 3000...4000]).gold, 1)
+    }
+
+    func testFindsTheRecordTheLibraryWrote() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let files = dir.appendingPathComponent(".quran-align/files")
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        let audio = dir.appendingPathComponent("112.mp3")
+        try Data([0]).write(to: audio)
+        // sha1(path)[:16], as runner._record_id does; e.g. for "/Users/x/Quran/112.mp3":
+        XCTAssertEqual(PreviewLoader.recordID("/Users/x/Quran/112.mp3"), "a29fd75016085317")
+        // A record named another way is still found by its "input".
+        let other = files.appendingPathComponent("0000000000000000.json")
+        try #"{"input": "\#(PreviewLoader.realPath(audio))", "status": "ok"}"#.write(to: other, atomically: true, encoding: .utf8)
+        XCTAssertEqual(PreviewLoader.recordURL(outputFolder: dir, audio: audio)?.lastPathComponent, other.lastPathComponent)
+        XCTAssertEqual(12.arabicIndicDigits, "١٢")
+        try? FileManager.default.removeItem(at: dir)
+    }
+}
+
+/// Runs only in CI after the engine smoke test (STUDIO_SMOKE_ENGINE = the built engine
+/// folder): reads real timings the way the preview window does.
+final class PreviewEngineTests: XCTestCase {
+    func testPreviewReadsRealOutput() async throws {
+        guard let folder = ProcessInfo.processInfo.environment["STUDIO_SMOKE_ENGINE"],
+              let smoke = ProcessInfo.processInfo.environment["STUDIO_SMOKE_DIR"] else {
+            throw XCTSkip("set STUDIO_SMOKE_ENGINE and STUDIO_SMOKE_DIR to run")
+        }
+        let engineDir = URL(fileURLWithPath: folder)
+        let model = try FileManager.default.contentsOfDirectory(at: engineDir.appendingPathComponent("models"),
+                                                                includingPropertiesForKeys: nil).first
+        let engine = EngineLocation(executable: engineDir.appendingPathComponent("bin/quran-align"), source: .bundled, modelFile: model)
+        let dir = URL(fileURLWithPath: smoke)
+
+        // A per-ayah file.
+        let ayahRecord = try XCTUnwrap(PreviewLoader.recordURL(outputFolder: dir.appendingPathComponent("out"),
+                                                               audio: dir.appendingPathComponent("in/112001.mp3")))
+        let ayah = try await PreviewLoader.load(record: ayahRecord, engine: engine)
+        print("ayah file:", ayah.blocks.map { "\($0.key) \($0.words.map { "\($0.text)@\($0.start)" })" })
+        let a1 = try XCTUnwrap(ayah.blocks.first { $0.key == "112:1" })
+        XCTAssertEqual(a1.words.count, 4)
+        XCTAssertTrue(a1.words.allSatisfy { !$0.text.isEmpty })
+        XCTAssertFalse(ayah.blocks.contains { $0.key == "112:2" })   // only this file's timings
+
+        // A surah recording.
+        let surahRecord = try XCTUnwrap(PreviewLoader.recordURL(outputFolder: dir.appendingPathComponent("surah-out"),
+                                                                audio: dir.appendingPathComponent("surah/112.mp3")))
+        let surah = try await PreviewLoader.load(record: surahRecord, engine: engine)
+        print("surah file:", surah.blocks.map { "\($0.key) \($0.start)-\($0.end)" })
+        let keys = surah.blocks.filter { $0.kind == .ayah }.map(\.key)
+        XCTAssertEqual(keys, ["112:1", "112:2", "112:3", "112:4"])
+        XCTAssertEqual(surah.blocks.map(\.start), surah.blocks.map(\.start).sorted())
+        XCTAssertTrue(surah.blocks.allSatisfy { $0.words.allSatisfy { !$0.text.isEmpty } })
+    }
+}

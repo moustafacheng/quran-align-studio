@@ -6,6 +6,10 @@ struct QuranAlignStudioApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var model = StudioModel()
 
+    init() {
+        QuranFont.register()
+    }
+
     var body: some Scene {
         Window("Quran Align Studio", id: "main") {
             ContentView()
@@ -17,6 +21,16 @@ struct QuranAlignStudioApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {}
         }
+
+        // One window per previewed file; opening the same file again brings its window forward.
+        WindowGroup("Preview", id: "preview", for: PreviewRequest.self) { $request in
+            if let request {
+                PreviewView(request: request)
+                    .environment(model)
+            }
+        }
+        .defaultSize(width: 920, height: 680)
+        .windowToolbarStyle(.unifiedCompact)
 
         Settings {
             SettingsView()

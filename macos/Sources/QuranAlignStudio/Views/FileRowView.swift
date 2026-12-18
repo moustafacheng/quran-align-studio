@@ -7,6 +7,7 @@ import SwiftUI
 struct FileRowView: View {
     var item: FileItem
     var onReview: () -> Void
+    var onPreview: () -> Void
     var onRetry: () -> Void
     var onRemove: () -> Void
 
@@ -36,6 +37,10 @@ struct FileRowView: View {
                 bars
             }
 
+            // Its slot is always there, so the button appearing never moves the row.
+            previewButton
+                .frame(width: 30)
+
             trailing
                 .frame(width: 92, alignment: .trailing)
         }
@@ -56,6 +61,7 @@ struct FileRowView: View {
             if item.isVideo && item.audioReady {
                 Button("Show Extracted mp3") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
             }
+            if item.canPreview { Button("Preview with Text…", action: onPreview) }
             if item.flagCount + item.failureCount > 0 { Button("Review Spots…", action: onReview) }
             if item.isFinished { Button(item.state == .done ? "Convert Again" : "Try Again", action: onRetry) }
             if !item.isActive {
@@ -206,6 +212,21 @@ struct FileRowView: View {
                 .help("Remove from the list")
         case .converting, .checking, .extracting:
             EmptyView()
+        }
+    }
+
+    @ViewBuilder private var previewButton: some View {
+        if item.canPreview {
+            Button(action: onPreview) {
+                Image(systemName: "play.circle")
+                    .font(.system(size: 20, weight: .regular))
+                    .foregroundStyle(Palette.basmala)
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Preview: play the recitation with each word lit as the timings say")
+            .transition(.scale(scale: 0.6).combined(with: .opacity))
         }
     }
 

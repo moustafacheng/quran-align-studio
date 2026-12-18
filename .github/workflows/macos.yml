@@ -80,6 +80,12 @@ jobs:
           ls build/smoke/surah-out build/smoke/surah-out/audio
           build/engine/bin/quran-align validate build/smoke/surah-out/data.json
 
+      - name: Preview reads the smoke test's timings with the engine
+        run: |
+          set -o pipefail
+          STUDIO_SMOKE_ENGINE="$PWD/build/engine" STUDIO_SMOKE_DIR="$PWD/build/smoke" \
+            swift test --filter PreviewEngineTests 2>&1 | tail -n 20
+
       - name: Build the .app (XcodeGen + xcodebuild, ad-hoc signed)
         run: |
           set -o pipefail
@@ -89,6 +95,7 @@ jobs:
             -derivedDataPath build/dd CODE_SIGN_IDENTITY=- build | tail -n 30
           APP="build/dd/Build/Products/Release/Quran Align Studio.app"
           test -x "$APP/Contents/Resources/engine/bin/quran-align"
+          test -f "$APP/Contents/Resources/AmiriQuran-Regular.ttf"
           "$APP/Contents/Resources/engine/bin/quran-align" --version
           codesign --verify --verbose=2 "$APP" || true
           du -sh "$APP"

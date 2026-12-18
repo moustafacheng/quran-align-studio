@@ -41,6 +41,8 @@ public enum JSONValue: Equatable, Sendable {
     }
     public var arrayValue: [JSONValue]? { if case let .array(a) = self { return a }; return nil }
     public var isNull: Bool { if case .null = self { return true }; return false }
+    /// An object's members in file order (empty for anything else).
+    public var objectEntries: [(String, JSONValue)] { if case let .object(o) = self { return o }; return [] }
 }
 
 // MARK: - Parsing

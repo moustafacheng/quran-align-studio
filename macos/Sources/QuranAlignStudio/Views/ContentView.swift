@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @Environment(StudioModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openWindow) private var openWindow
     @State private var dropTargeted = false
     @State private var reviewing: FileItem?
     @State private var editingFormat = false
@@ -82,6 +83,7 @@ struct ContentView: View {
                 ForEach(model.items) { item in
                     FileRowView(item: item,
                                 onReview: { reviewing = item },
+                                onPreview: { if let r = item.previewRequest { openWindow(id: "preview", value: r) } },
                                 onRetry: { model.retry(item) },
                                 onRemove: { withAnimation(reduceMotion ? nil : Motion.row) { model.remove(item) } })
                         .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity),

@@ -22,6 +22,9 @@ targets:
     sources:
       - path: Sources/QuranAlignStudio
       - path: Assets.xcassets
+      # Amiri Quran (SIL OFL 1.1) for the preview's Quran text.
+      - path: Fonts
+        buildPhase: resources
     dependencies:
       - package: QuranAlignStudioPackage
         product: StudioCore

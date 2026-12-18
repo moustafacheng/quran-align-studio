@@ -19,6 +19,12 @@ converts on its own:
 - **Videos**: the audio track is saved as `OUT/<name>.mp3` (128 kbps constant bitrate, so
   players seek exactly), shown on the row as its own grey step, and that mp3 is aligned, so
   `audio_url` points at it.
+- **Preview** (the gold play button on a finished row): a window that plays the file and
+  lights up the Quran text as the timings say it is recited. Words still to come are grey,
+  the word being recited glows gold, words already read turn white; a repeated word lights up
+  again. Drag or click the bar to move, Space plays and pauses, ←/→ move 5 s, ⇧←/⇧→ move by
+  ayah, ⌘. stops, ⌘+/⌘- change the text size, and clicking a word plays from it. Hover a word
+  for its times. If the light runs ahead of or behind the voice, the timings are off there.
 - Rows have a fixed height and every part has its slot from the start, so nothing jumps as
   results arrive. Motion follows the system's *Reduce motion* setting.
 
@@ -65,10 +71,20 @@ notarized: after unzipping, run
 
 | Path | |
 |---|---|
-| `Sources/StudioCore/` | no UI: finding and running the engine (`Engine.swift`, `EngineRunner.swift`), progress events (`EngineEvent.swift`), CLI arguments (`AlignSettings.swift`), custom format specs and their preview (`FormatSpec.swift`, `JSONValue.swift`, `SampleData.swift`), the self-check review list (`Review.swift`) |
+| `Sources/StudioCore/` | no UI: finding and running the engine (`Engine.swift`, `EngineRunner.swift`), progress events (`EngineEvent.swift`), CLI arguments (`AlignSettings.swift`), custom format specs and their preview (`FormatSpec.swift`, `JSONValue.swift`, `SampleData.swift`), the self-check review list (`Review.swift`), the preview's timings and word colours (`Preview.swift`) |
 | `Sources/QuranAlignStudio/Model/` | the queue (`StudioModel`) and one row's state (`FileItem`) |
 | `Sources/QuranAlignStudio/Views/` | window, rows, chips, progress bars, format picker and editor, review sheet, settings; motion and colours in `Motion.swift` |
-| `Tests/StudioCoreTests/` | events, arguments, JSON, format preview, review list |
+| `Sources/QuranAlignStudio/Preview/` | the preview window: player, highlighted text, transport |
+| `Fonts/` | Amiri Quran (SIL Open Font License 1.1, see `Fonts/OFL.txt`) for the preview's text |
+| `Tests/StudioCoreTests/` | events, arguments, JSON, format preview, review list, preview timings |
+
+## How the preview reads timings
+
+The preview finds the file's record in `OUT/.quran-align/files/` and has the engine export
+just that record (copied into an empty folder) with two small custom formats that carry each
+word's text. So it shows exactly what this file produced, even if another file in the folder
+covers the same surah. Times are from the start of the file that was aligned (for a video,
+its extracted mp3).
 
 ## How a batch runs
 
@@ -85,4 +101,4 @@ CI on a macOS runner is what builds and tests it. Not yet tried end to end with 
 recitation, which needs the engine and its model on a Mac.
 
 Next: Developer ID signing and notarization, Intel support, a waveform in the review sheet, drag a finished row
-out as its JSON, app icon.
+out as its JSON, export the preview as a video.
