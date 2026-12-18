@@ -20,11 +20,13 @@ converts on its own:
   players seek exactly), shown on the row as its own grey step, and that mp3 is aligned, so
   `audio_url` points at it.
 - **Preview** (the gold play button on a finished row): a window that plays the file and
-  lights up the Quran text as the timings say it is recited. Words still to come are grey,
-  the word being recited glows gold, words already read turn white; a repeated word lights up
-  again. Drag or click the bar to move, Space plays and pauses, ←/→ move 5 s, ⇧←/⇧→ move by
-  ayah, ⌘. stops, ⌘+/⌘- change the text size, and clicking a word plays from it. Hover a word
-  for its times. If the light runs ahead of or behind the voice, the timings are off there.
+  lights up the Quran text as the timings say it is recited, drawn like the recitation videos:
+  words still to come are dim, the word being recited fills with gold from the right as it
+  is heard, stays gold a moment and settles to white; a repeated word turns gold again, and
+  the ayah mark lights once its ayah is done. One ayah at a time (pages rise in and lift out)
+  or every ayah in a list (⌘L). Drag or click the bar to move, Space plays and pauses, ←/→
+  move 5 s, ⇧←/⇧→ move by ayah, ⌘. stops, ⌘+/⌘- change the text size, and clicking a word
+  plays from it. Hover a word for its times.
 - Rows have a fixed height and every part has its slot from the start, so nothing jumps as
   results arrive. Motion follows the system's *Reduce motion* setting.
 
@@ -75,7 +77,7 @@ notarized: after unzipping, run
 | `Sources/QuranAlignStudio/Model/` | the queue (`StudioModel`) and one row's state (`FileItem`) |
 | `Sources/QuranAlignStudio/Views/` | window, rows, chips, progress bars, format picker and editor, review sheet, settings; motion and colours in `Motion.swift` |
 | `Sources/QuranAlignStudio/Preview/` | the preview window: player, highlighted text, transport |
-| `Fonts/` | Amiri Quran (SIL Open Font License 1.1, see `Fonts/OFL.txt`) for the preview's text |
+| `Fonts/` | Amiri Quran (SIL Open Font License 1.1, see `Fonts/OFL.txt`) for the preview's text. The King Fahd Complex Hafs font (KFGQPC HAFS Uthmanic Script) is used instead when it is installed on the Mac; its licence does not allow shipping it |
 | `Tests/StudioCoreTests/` | events, arguments, JSON, format preview, review list, preview timings |
 
 ## How the preview reads timings

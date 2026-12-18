@@ -284,17 +284,20 @@ final class PreviewTests: XCTestCase {
         XCTAssertNil(PreviewLoader.surahDocument(try JSONValue.parse("{}")))
     }
 
-    func testWordLookGoesGreyGoldWhite() {
+    func testWordLookSweepsGoldThenSettlesWhite() {
         let r = [1000...2000]
-        XCTAssertEqual(WordLook.at(500, readings: r), WordLook(read: 0, gold: 0))
-        XCTAssertEqual(WordLook.at(1500, readings: r), WordLook(read: 1, gold: 1))
-        let after = WordLook.at(2000 + WordLook.fadeOutMs + 1, readings: r)
-        XCTAssertEqual(after.read, 1)
-        XCTAssertEqual(after.gold, 0)
-        let fading = WordLook.at(2100, readings: r)
-        XCTAssertTrue(fading.gold > 0 && fading.gold < 1)
+        XCTAssertEqual(WordLook.at(500, readings: r), WordLook(sweep: 0, gold: 1))      // dim base only
+        let mid = WordLook.at(1500, readings: r)
+        XCTAssertEqual(mid.gold, 1)
+        XCTAssertEqual(mid.sweep, 0.5, accuracy: 0.001)                                   // half covered, from the right
+        XCTAssertTrue(WordLook.at(1200, readings: r).sweep < WordLook.at(1300, readings: r).sweep)
+        XCTAssertEqual(WordLook.at(2100, readings: r).sweep, 1)
+        XCTAssertTrue(WordLook.at(2100, readings: r).gold > 0.9)                          // stays gold a moment
+        XCTAssertEqual(WordLook.at(2000 + WordLook.settleMs, readings: r).gold, 0)        // then white
         // A repeat lights it gold again.
         XCTAssertEqual(WordLook.at(3500, readings: [1000...2000, 3000...4000]).gold, 1)
+        XCTAssertEqual(WordLook.marker(1000, ayahEnd: 2000), 0)
+        XCTAssertEqual(WordLook.marker(2400, ayahEnd: 2000), 1)
     }
 
     func testFindsTheRecordTheLibraryWrote() throws {

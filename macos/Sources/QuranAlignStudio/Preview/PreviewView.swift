@@ -3,13 +3,15 @@ import StudioCore
 import SwiftUI
 
 /// The preview window: plays a converted file and lights up each word as the timings say
-/// it is recited. Grey words are still to come, white ones have been read, the word being
-/// recited glows gold. If the light runs ahead of or behind the voice, the timings are off.
+/// it is recited, the way the rendered recitation videos do. Words still to come are dim,
+/// the word being recited fills with gold from the right as it is heard, then settles to
+/// white. If the light runs ahead of or behind the voice, the timings are off there.
 struct PreviewView: View {
     var request: PreviewRequest
     @Environment(StudioModel.self) private var model
     @State private var player = PreviewPlayer()
-    @AppStorage("previewTextSize") private var textSize: Double = 34
+    @AppStorage("previewTextSize") private var textSize: Double = 40
+    @AppStorage("previewMode") private var mode: PreviewMode = .page
 
     var body: some View {
         ZStack {
@@ -28,8 +30,11 @@ struct PreviewView: View {
             case .ready:
                 if let doc = player.document {
                     VStack(spacing: 0) {
-                        PreviewText(document: doc, player: player, textSize: textSize)
-                        TransportBar(player: player, document: doc, textSize: $textSize)
+                        switch mode {
+                        case .page: PageText(document: doc, player: player, textSize: textSize)
+                        case .scroll: ScrollText(document: doc, player: player, textSize: textSize)
+                        }
+                        TransportBar(player: player, document: doc, textSize: $textSize, mode: $mode)
                     }
                     .transition(.opacity)
                 }
@@ -44,9 +49,52 @@ struct PreviewView: View {
     }
 }
 
+/// One ayah at a time, like the videos, or every ayah in a scrolling list.
+enum PreviewMode: String, CaseIterable {
+    case page, scroll
+}
+
 // MARK: - Text
 
-private struct PreviewText: View {
+/// One ayah (or Basmala) in the middle of the window. When the next one starts, the old
+/// page lifts and fades out while the new one rises into place, as in the videos.
+private struct PageText: View {
+    var document: PreviewDocument
+    var player: PreviewPlayer
+    var textSize: Double
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(paused: !player.isPlaying)) { _ in
+            let ms = player.now
+            let index = document.blockIndex(at: Int(ms)) ?? 0
+            let block = document.blocks[index]
+            ZStack {
+                // Long ayahs step down in size until they fit, like the videos' size ladder.
+                ViewThatFits(in: .vertical) {
+                    ForEach([1.0, 0.86, 0.74, 0.62, 0.5], id: \.self) { scale in
+                        BlockView(block: block, ms: ms, isCurrent: true, textSize: textSize * scale, showsLabel: true) {
+                            player.seek(to: Double($0))
+                        }
+                    }
+                    ScrollView {
+                        BlockView(block: block, ms: ms, isCurrent: true, textSize: textSize * 0.5, showsLabel: true) {
+                            player.seek(to: Double($0))
+                        }
+                    }
+                }
+                .id(block.id)
+                .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 16)),
+                                        removal: .opacity.combined(with: .offset(y: -12))))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.horizontal, 40)
+            .animation(reduceMotion ? nil : .timingCurve(0.2, 0.8, 0.3, 1, duration: 0.5), value: block.id)
+        }
+    }
+}
+
+private struct ScrollText: View {
     var document: PreviewDocument
     var player: PreviewPlayer
     var textSize: Double
@@ -57,9 +105,9 @@ private struct PreviewText: View {
                 TimelineView(.animation(paused: !player.isPlaying)) { _ in
                     let ms = player.now
                     let current = document.blockIndex(at: Int(ms))
-                    LazyVStack(spacing: textSize * 0.9) {
+                    LazyVStack(spacing: textSize * 0.5) {
                         ForEach(Array(document.blocks.enumerated()), id: \.element.id) { index, block in
-                            BlockView(block: block, ms: ms, isCurrent: index == current, textSize: textSize) {
+                            BlockView(block: block, ms: ms, isCurrent: index == current, textSize: textSize, showsLabel: true) {
                                 player.seek(to: Double($0))
                             }
                             .id(block.id)
@@ -97,20 +145,23 @@ private struct BlockView: View {
     var ms: Double
     var isCurrent: Bool
     var textSize: Double
+    var showsLabel: Bool
     var onSeek: (Int) -> Void
 
     var body: some View {
-        VStack(spacing: 10) {
-            Text(label)
-                .font(.caption.weight(.semibold).monospacedDigit())
-                .tracking(0.6)
-                .foregroundStyle(block.kind == .ayah ? Color.white.opacity(0.35) : PreviewPalette.gold.opacity(0.7))
-            WordFlow(spacing: textSize * 0.32, lineSpacing: textSize * 0.25) {
+        VStack(spacing: textSize * 0.35) {
+            if showsLabel {
+                Text(label)
+                    .font(.system(size: 15, weight: .semibold).monospacedDigit())
+                    .tracking(1)
+                    .foregroundStyle(block.kind == .ayah ? Color.white.opacity(0.62) : PreviewPalette.goldSoft)
+            }
+            WordFlow(spacing: textSize * 0.3, lineSpacing: textSize * 0.45) {
                 ForEach(block.words) { word in
                     WordView(word: word, ms: ms, size: textSize, onSeek: onSeek)
                 }
                 if let ayah = block.ayah, block.kind == .ayah {
-                    AyahMarker(number: ayah, size: textSize, read: ms >= Double(block.end))
+                    AyahMarker(number: ayah, size: textSize, lit: WordLook.marker(ms, ayahEnd: block.end))
                 }
             }
             // The flow places words right to left itself.
@@ -121,22 +172,22 @@ private struct BlockView: View {
         .frame(maxWidth: .infinity)
         .background(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Color.white.opacity(isCurrent ? 0.045 : 0))
+                .fill(Color.white.opacity(isCurrent ? 0.035 : 0))
                 .animation(.easeInOut(duration: 0.4), value: isCurrent)
         )
     }
 
     private var label: String {
         switch block.kind {
-        case .ayah: return block.key
+        case .ayah: return "\(block.surah) : \(block.ayah ?? 0)"
         case .basmala: return "BASMALA"
         case .istiadha: return "ISTI'ADHA"
         }
     }
 }
 
-/// One word. Its colour and glow come from `WordLook`, which eases between grey, gold and
-/// white over a few frames, like the rendered videos.
+/// One word, drawn like the videos: a dim base glyph, and over it an identical copy in
+/// gold (settling to white) revealed from the right as it is recited, with a soft edge.
 private struct WordView: View {
     var word: PreviewWord
     var ms: Double
@@ -146,11 +197,24 @@ private struct WordView: View {
 
     var body: some View {
         let look = WordLook.at(ms, readings: word.readings)
-        Text(word.text)
-            .font(.custom(QuranFont.name, size: size))
-            .foregroundStyle(PreviewPalette.color(look))
-            .shadow(color: PreviewPalette.gold.opacity(0.55 * look.gold), radius: 12 * look.gold)
-            .scaleEffect(1 + 0.035 * look.gold)
+        let padY = size * 0.6, padX = size * 0.25
+        glyph
+            .foregroundStyle(.white)
+            .opacity(WordLook.futureOpacity)
+            // The shadow is its own copy, so it keeps full strength under the dim glyph.
+            .background(glyph.foregroundStyle(.black).opacity(0.45).blur(radius: size * 0.2).offset(y: 2))
+            .overlay {
+                if look.sweep > 0 {
+                    // Padded well past the glyph so the mask never clips a vowel mark.
+                    glyph
+                        .foregroundStyle(PreviewPalette.lit(look.gold))
+                        .padding(.vertical, padY)
+                        .padding(.horizontal, padX)
+                        .mask(SweepMask(sweep: look.sweep))
+                        .padding(.vertical, -padY)
+                        .padding(.horizontal, -padX)
+                }
+            }
             .padding(.horizontal, 2)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -162,6 +226,10 @@ private struct WordView: View {
             .help(help)
     }
 
+    private var glyph: Text {
+        Text(word.text).font(.custom(QuranFont.name, size: size))
+    }
+
     private var help: String {
         let times = word.readings.map { "\(seconds($0.lowerBound))–\(seconds($0.upperBound))" }.joined(separator: ", ")
         return "Word \(word.number) · \(times) s · click to play from here"
@@ -170,19 +238,46 @@ private struct WordView: View {
     private func seconds(_ ms: Int) -> String { String(format: "%.2f", Double(ms) / 1000) }
 }
 
-/// The ayah-end mark: its number in Arabic-Indic digits in a ring.
+/// Opaque from the right edge up to the sweep, then a soft fade, then clear.
+private struct SweepMask: View {
+    var sweep: Double
+
+    var body: some View {
+        if sweep >= 1 {
+            Color.black
+        } else {
+            let soft = WordLook.sweepSoft
+            let a = sweep * (1 + soft) - soft
+            LinearGradient(stops: [.init(color: .black, location: min(1, max(0, a))),
+                                   .init(color: .clear, location: min(1, max(0.0001, a + soft)))],
+                           startPoint: .trailing, endPoint: .leading)
+        }
+    }
+}
+
+/// The ayah-end mark in gold, dim until its ayah's last word is done. With the King Fahd
+/// Hafs font installed its digits are the mushaf's own ornament; otherwise a gold ring.
 private struct AyahMarker: View {
     var number: Int
     var size: Double
-    var read: Bool
+    var lit: Double
 
     var body: some View {
-        Text(number.arabicIndicDigits)
-            .font(.custom(QuranFont.name, size: size * 0.5))
-            .foregroundStyle(PreviewPalette.gold.opacity(read ? 0.95 : 0.55))
-            .frame(minWidth: size * 0.95, minHeight: size * 0.95)
-            .background(Circle().strokeBorder(PreviewPalette.gold.opacity(read ? 0.7 : 0.35), lineWidth: 1.2))
-            .animation(.easeOut(duration: 0.3), value: read)
+        let opacity = WordLook.markerDim + (1 - WordLook.markerDim) * lit
+        if QuranFont.drawsAyahMarks {
+            Text(number.arabicIndicDigits)
+                .font(.custom(QuranFont.name, size: size))
+                .foregroundStyle(PreviewPalette.gold)
+                .opacity(opacity)
+                .shadow(color: .black.opacity(0.45), radius: 12, y: 2)
+        } else {
+            Text(number.arabicIndicDigits)
+                .font(.custom(QuranFont.name, size: size * 0.5))
+                .foregroundStyle(PreviewPalette.gold)
+                .frame(minWidth: size * 0.95, minHeight: size * 0.95)
+                .background(Circle().strokeBorder(PreviewPalette.gold, lineWidth: 1.2))
+                .opacity(opacity)
+        }
     }
 }
 
@@ -243,6 +338,7 @@ private struct TransportBar: View {
     var player: PreviewPlayer
     var document: PreviewDocument
     @Binding var textSize: Double
+    @Binding var mode: PreviewMode
 
     var body: some View {
         VStack(spacing: 10) {
@@ -299,12 +395,17 @@ private struct TransportBar: View {
 
                 Spacer()
 
+                transport(mode == .page ? "list.bullet" : "rectangle", help: mode == .page
+                          ? "Show every ayah in a list (⌘L)" : "Show one ayah at a time, like the videos (⌘L)") {
+                    mode = mode == .page ? .scroll : .page
+                }
+                .keyboardShortcut("l", modifiers: .command)
                 transport("stop.fill", help: "Stop (⌘.)") { player.stop() }
                     .keyboardShortcut(".", modifiers: .command)
                 HStack(spacing: 4) {
-                    transport("textformat.size.smaller", help: "Smaller text (⌘-)") { textSize = max(22, textSize - 4) }
+                    transport("textformat.size.smaller", help: "Smaller text (⌘-)") { textSize = max(24, textSize - 4) }
                         .keyboardShortcut("-", modifiers: .command)
-                    transport("textformat.size.larger", help: "Larger text (⌘+)") { textSize = min(64, textSize + 4) }
+                    transport("textformat.size.larger", help: "Larger text (⌘+)") { textSize = min(96, textSize + 4) }
                         .keyboardShortcut("=", modifiers: .command)
                 }
             }
@@ -405,19 +506,14 @@ private struct Scrubber: View {
 
 // MARK: - Look
 
+/// The videos' palette: white ink, gold #e8c97e for the word being recited.
 enum PreviewPalette {
-    static let gold = Color(red: 0.949, green: 0.769, blue: 0.427)          // #f2c46d
-    private static let grey = (0.46, 0.48, 0.50)
-    private static let white = (0.97, 0.97, 0.95)
-    private static let goldRGB = (0.949, 0.769, 0.427)
+    static let gold = Color(red: 232 / 255, green: 201 / 255, blue: 126 / 255)
+    static let goldSoft = gold.opacity(0.62)
 
-    /// Grey to white as the word is read, then toward gold while it is recited.
-    static func color(_ look: WordLook) -> Color {
-        func mix(_ a: Double, _ b: Double, _ t: Double) -> Double { a + (b - a) * t }
-        let r = mix(mix(grey.0, white.0, look.read), goldRGB.0, look.gold)
-        let g = mix(mix(grey.1, white.1, look.read), goldRGB.1, look.gold)
-        let b = mix(mix(grey.2, white.2, look.read), goldRGB.2, look.gold)
-        return Color(red: r, green: g, blue: b)
+    /// White mixed toward gold by `gold` (1 = gold, 0 = white).
+    static func lit(_ gold: Double) -> Color {
+        Color(red: 1 + (232 / 255 - 1) * gold, green: 1 + (201 / 255 - 1) * gold, blue: 1 + (126 / 255 - 1) * gold)
     }
 }
 
@@ -426,19 +522,28 @@ private struct PreviewBackdrop: View {
         ZStack {
             Color(red: 0.035, green: 0.05, blue: 0.06)
             RadialGradient(colors: [Color(red: 0.06, green: 0.16, blue: 0.17).opacity(0.9), .clear],
-                           center: UnitPoint(x: 0.5, y: 0.3), startRadius: 0, endRadius: 700)
+                           center: UnitPoint(x: 0.5, y: 0.35), startRadius: 0, endRadius: 700)
         }
         .ignoresSafeArea()
     }
 }
 
-/// The Quran text font: Amiri Quran (SIL OFL, shipped in the app), else the system's
-/// Arabic font.
+/// The Quran text font. The King Fahd Complex's Hafs font (the one the videos use, made
+/// for this exact text) when it is installed on the Mac; it cannot be shipped in the app
+/// (all rights reserved), so otherwise Amiri Quran (SIL OFL), which ships with the app.
 enum QuranFont {
-    static let bundled = "AmiriQuran-Regular"   // PostScript name of Amiri Quran
+    static let kingFahd = "KFGQPCHAFSUthmanicScript-Regula"
+    static let amiri = "AmiriQuran-Regular"
     private(set) static var name = "Geeza Pro"
+    /// The font draws Arabic-Indic digits as ayah-end ornaments.
+    private(set) static var drawsAyahMarks = false
 
     static func register() {
+        if NSFont(name: kingFahd, size: 12) != nil {
+            name = kingFahd
+            drawsAyahMarks = true
+            return
+        }
         let candidates = [
             Bundle.main.url(forResource: "AmiriQuran-Regular", withExtension: "ttf"),
             // `swift run` from a checkout: the file next to the package.
@@ -448,8 +553,8 @@ enum QuranFont {
         ]
         for case let url? in candidates where FileManager.default.fileExists(atPath: url.path) {
             var error: Unmanaged<CFError>?
-            if CTFontManagerRegisterFontsForURL(url as CFURL, .process, &error) || NSFont(name: bundled, size: 12) != nil {
-                name = bundled
+            if CTFontManagerRegisterFontsForURL(url as CFURL, .process, &error) || NSFont(name: amiri, size: 12) != nil {
+                name = amiri
                 return
             }
         }

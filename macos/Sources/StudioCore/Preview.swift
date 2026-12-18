@@ -53,34 +53,51 @@ public struct PreviewDocument: Equatable, Sendable {
 
 // MARK: - How a word looks at a moment
 
-/// A word's look at one moment, the same rule as a karaoke video: grey before it is read,
-/// gold while it is read, white once read. Values glide (fade times below) so playback
-/// looks like a rendered video rather than stepping.
+/// A word's look at one moment, the same rule the rendered recitation videos use:
+/// a dim base glyph (white at `futureOpacity`), and on top a copy in gold revealed right to
+/// left as the word is recited (`sweep`), which stays gold for `settleMs` after the word
+/// and then settles to white (`gold` falls to 0). A word heard again turns gold again.
 public struct WordLook: Equatable, Sendable {
-    /// 0 = upcoming (grey), 1 = read (white).
-    public var read: Double
-    /// 0...1, how gold it is (the word being recited).
+    /// 0...1, how much of the word the highlight covers, from the right.
+    public var sweep: Double
+    /// 1 = gold (being recited), 0 = settled to white (read).
     public var gold: Double
 
-    public static let fadeInMs = 90.0
-    public static let fadeOutMs = 260.0
+    public static let futureOpacity = 0.38
+    public static let settleMs = 650.0
+    /// Soft edge of the sweep, as a share of the word's width.
+    public static let sweepSoft = 0.22
+    /// The ayah marker before its ayah is complete: gold at this opacity.
+    public static let markerDim = 0.62
 
     public static func at(_ ms: Double, readings: [ClosedRange<Int>]) -> WordLook {
-        guard let first = readings.first else { return WordLook(read: 0, gold: 0) }
-        let read = clamp((ms - Double(first.lowerBound)) / fadeInMs)
-        var gold = 0.0
-        for r in readings {
+        guard let first = readings.first, ms >= Double(first.lowerBound) else { return WordLook(sweep: 0, gold: 1) }
+        var lastEnd = Double(first.upperBound)
+        for (k, r) in readings.enumerated() {
             let s = Double(r.lowerBound), e = Double(r.upperBound)
-            if ms < s { continue }
-            let rise = clamp((ms - s) / fadeInMs)
-            let fall = ms <= e ? 1 : 1 - clamp((ms - e) / fadeOutMs)
-            gold = max(gold, smooth(rise) * smooth(fall))
+            if ms < s { break }
+            if ms < e {
+                if k == 0 {
+                    let p = (ms - s) / max(1, e - s)
+                    // Mostly linear with the voice, eased at both ends so it never jolts.
+                    return WordLook(sweep: mix(p, smooth(p), 0.35), gold: 1)
+                }
+                // The reciter went back over this word: it turns gold again.
+                return WordLook(sweep: 1, gold: max(smooth((ms - s) / 120), 1 - smooth((ms - lastEnd) / settleMs)))
+            }
+            lastEnd = e
         }
-        return WordLook(read: smooth(read), gold: gold)
+        return WordLook(sweep: 1, gold: 1 - smooth((ms - lastEnd) / settleMs))
     }
 
-    static func clamp(_ x: Double) -> Double { min(1, max(0, x)) }
-    static func smooth(_ x: Double) -> Double { x * x * (3 - 2 * x) }
+    /// How lit an ayah marker is: it lights over 400 ms once its ayah's last word ends.
+    public static func marker(_ ms: Double, ayahEnd: Int) -> Double { smooth((ms - Double(ayahEnd)) / 400) }
+
+    static func mix(_ a: Double, _ b: Double, _ t: Double) -> Double { a + (b - a) * t }
+    public static func smooth(_ t: Double) -> Double {
+        let x = min(1, max(0, t))
+        return x * x * (3 - 2 * x)
+    }
 }
 
 // MARK: - Loading
