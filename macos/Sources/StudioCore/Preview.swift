@@ -111,6 +111,7 @@ public enum PreviewLoader {
     public struct Failure: Error, CustomStringConvertible {
         public let message: String
         public var description: String { message }
+        public init(message: String) { self.message = message }
     }
 
     /// The record the engine keeps for `audio` in an output folder:
