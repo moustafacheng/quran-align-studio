@@ -26,6 +26,7 @@ public struct ReviewSpot: Identifiable, Equatable, Sendable {
         case "long_word": return "Very long word"
         case "low_confidence": return "Low confidence"
         case "opening": return "Basmala, Isti'adha or repeat"
+        case "repaired": return "Fixed by the engine"
         default: return kind.replacingOccurrences(of: "_", with: " ").capitalized
         }
     }
@@ -37,6 +38,7 @@ public struct ReviewSpot: Identifiable, Equatable, Sendable {
         case "speech_in_gap", "cut_on_speech": return "waveform.badge.exclamationmark"
         case "short_word", "long_word": return "ruler"
         case "low_confidence": return "questionmark.circle"
+        case "repaired": return "wrench.adjustable"
         default: return "ear"
         }
     }
