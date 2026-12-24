@@ -19,6 +19,10 @@ private struct ConversionSettings: View {
     var body: some View {
         @Bindable var model = model
         Form {
+            if model.isRunning {
+                Text("These can be changed when the files being converted are done.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             Section {
                 LabeledContent("Save to") {
                     HStack {
@@ -42,7 +46,7 @@ private struct ConversionSettings: View {
                 }
             }
             Section {
-                Stepper(value: $model.jobs, in: 1...max(1, ProcessInfo.processInfo.activeProcessorCount / 2)) {
+                Stepper(value: $model.jobs, in: 1...StudioModel.mostJobs) {
                     LabeledContent("Files at once", value: "\(model.jobs)")
                 }
                 Picker("Repeated words", selection: $model.repeatsInline) {
@@ -85,6 +89,7 @@ private struct EngineSettings: View {
             Section("Location") {
                 HStack {
                     TextField("quran-align path", text: $model.customEnginePath, prompt: Text("Found automatically"))
+                        .onSubmit { model.checkEngine() }
                     Button("Choose…") {
                         let panel = NSOpenPanel()
                         panel.canChooseFiles = true
@@ -96,7 +101,7 @@ private struct EngineSettings: View {
                         }
                     }
                 }
-                Text("Leave empty to use the engine bundled with the app, or one installed with pipx or pip.")
+                Text("Used instead of the app's own engine. Leave empty to use the one bundled with the app, or one installed with pipx or pip.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Install") {

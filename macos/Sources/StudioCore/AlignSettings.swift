@@ -73,8 +73,26 @@ public struct AlignSettings: Equatable, Sendable {
 
     public init(outputFolder: URL) { self.outputFolder = outputFolder }
 
-    public func arguments(files: [URL]) -> [String] {
-        var args = ["align"] + files.map(\.standardizedFileURL.path)
+    /// macOS allows a command line 1 MB, with the environment. A whole Quran of ayah files
+    /// usually fits; when the paths are too long, they go in a list (`--files-from`, which
+    /// engines before the end of 2026 do not have).
+    static let longestCommandLine = 600_000
+
+    public static func needsList(_ files: [URL]) -> Bool {
+        // Each argument also takes its end mark and a pointer.
+        files.reduce(0) { $0 + $1.standardizedFileURL.path.utf8.count + 9 } > longestCommandLine
+    }
+
+    /// Writes the paths, one per line, to a temporary file the caller removes after the run.
+    public static func writeList(_ files: [URL]) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("quran-align-files-\(UUID().uuidString).txt")
+        try files.map(\.standardizedFileURL.path).joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+        return url
+    }
+
+    /// `list`: the file `files` were written to, used instead of naming each of them.
+    public func arguments(files: [URL], list: URL? = nil) -> [String] {
+        var args = ["align"] + (list.map { ["--files-from", $0.path] } ?? files.map(\.standardizedFileURL.path))
         args += ["--out", outputFolder.standardizedFileURL.path, "--progress", "jsonl"]
         if let f = format.formatArgument { args += ["--format", f] }
         if selfCheck { args += ["--verify", "--clips"] }

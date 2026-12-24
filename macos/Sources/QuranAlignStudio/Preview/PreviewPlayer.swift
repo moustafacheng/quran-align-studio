@@ -3,11 +3,13 @@ import Foundation
 import Observation
 import StudioCore
 
-/// What a preview window shows: one converted file. Codable so it can open its own window.
-struct PreviewRequest: Codable, Hashable {
-    var audio: URL
-    var outputFolder: URL
-    var title: String
+extension AVAudioPlayer {
+    /// A player for any audio the engine can read: what macOS cannot open (Ogg) is decoded first.
+    @MainActor
+    static func open(_ source: URL, engine: EngineLocation?) async throws -> AVAudioPlayer {
+        if !PlayableAudio.needsDecoding(source), let player = try? AVAudioPlayer(contentsOf: source) { return player }
+        return try AVAudioPlayer(contentsOf: await PlayableAudio.decoded(source, engine: engine))
+    }
 }
 
 /// Plays a file's audio for the preview. The text reads the clock straight from the
@@ -22,7 +24,7 @@ final class PreviewPlayer {
     }
 
     var phase: Phase = .loading
-    var document: PreviewDocument?
+    private(set) var stage: PreviewStage?
     private(set) var isPlaying = false
     var rate: Float = 1 { didSet { player?.rate = rate } }
     /// While the slider is held: where it is, in ms (the text follows it).
@@ -30,12 +32,13 @@ final class PreviewPlayer {
 
     @ObservationIgnored private var player: AVAudioPlayer?
     @ObservationIgnored private var finish = FinishObserver()
+    @ObservationIgnored private var loaded: PreviewRequest?
     /// Time when paused or stopped (the player's clock is not observed).
     private(set) var pausedMs: Double = 0
 
     var durationMs: Double {
         let audio = (player?.duration ?? 0) * 1000
-        return max(audio, Double(document?.durationMs ?? 0), 1)
+        return max(audio, Double(stage?.document.durationMs ?? 0), 1)
     }
 
     /// The moment to draw. Read inside a TimelineView, which redraws every frame while playing.
@@ -45,8 +48,11 @@ final class PreviewPlayer {
         return player.currentTime * 1000
     }
 
+    /// Reads the timings and opens the audio. Called again when the file was converted
+    /// again: it then goes on from the same place, with the new timings.
     func load(_ request: PreviewRequest, engine: EngineLocation?) async {
-        phase = .loading
+        let again = stage != nil && loaded == request
+        if !again { phase = .loading }
         do {
             guard FileManager.default.fileExists(atPath: request.audio.path) else {
                 throw PreviewLoader.Failure(message: "The audio file is no longer at \(request.audio.path).")
@@ -61,17 +67,26 @@ final class PreviewPlayer {
                 throw PreviewLoader.Failure(message: "No timings for this file in \(request.outputFolder.lastPathComponent). Convert it again.")
             }
             let doc = try await PreviewLoader.load(record: record, engine: engine)
-            let p = try AVAudioPlayer(contentsOf: request.audio)
+            let p = try await AVAudioPlayer.open(request.audio, engine: engine)
+            // The window was closed, or asked for something newer, meanwhile.
+            guard !Task.isCancelled else { return }
+            let position = again ? now : 0
+            close()
             p.enableRate = true
             p.rate = rate
             p.delegate = finish
             p.prepareToPlay()
             finish.onFinish = { [weak self] in self?.didFinish() }
             player = p
-            document = doc
+            stage = PreviewStage(doc)
+            loaded = request
+            seek(to: position)
             phase = .ready
         } catch {
-            phase = .failed((error as? PreviewLoader.Failure)?.message ?? error.localizedDescription)
+            guard !Task.isCancelled else { return }
+            close()
+            stage = nil
+            phase = .failed(error.localizedDescription)
         }
     }
 
@@ -111,13 +126,19 @@ final class PreviewPlayer {
     /// Jumps to the start of the next (or previous) ayah. Going back from inside an ayah
     /// first returns to its own start, like a track list.
     func jumpBlock(_ step: Int) {
-        guard let blocks = document?.blocks, !blocks.isEmpty else { return }
+        guard let document = stage?.document, !document.blocks.isEmpty else { return }
+        let blocks = document.blocks
         let t = now
-        let current = document?.blockIndex(at: Int(t)) ?? 0
+        let current = document.blockIndex(at: Int(t)) ?? 0
         var target = current + step
         if step < 0, t - Double(blocks[current].start) > 1200 { target = current }
         target = min(max(0, target), blocks.count - 1)
         seek(to: Double(blocks[target].start))
+    }
+
+    /// To where the next word begins, or this one or the one before it.
+    func jumpWord(_ step: Int) {
+        if let start = stage?.document.wordStart(from: Int(now), step: step) { seek(to: Double(start)) }
     }
 
     func close() {

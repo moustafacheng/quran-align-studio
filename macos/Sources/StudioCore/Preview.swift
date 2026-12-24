@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Observation
 
 // MARK: - What the preview shows
 
@@ -26,28 +27,67 @@ public struct PreviewBlock: Identifiable, Equatable, Sendable {
     public let surah: Int
     public let ayah: Int?
     public let words: [PreviewWord]
+    // Asked for on every frame, so worked out once.
+    public let start: Int
+    public let end: Int
 
-    public var start: Int { words.map(\.start).min() ?? 0 }
-    public var end: Int { words.map(\.end).max() ?? 0 }
+    init(id: String, kind: Kind, surah: Int, ayah: Int?, words: [PreviewWord]) {
+        self.id = id
+        self.kind = kind
+        self.surah = surah
+        self.ayah = ayah
+        self.words = words
+        start = words.map(\.start).min() ?? 0
+        end = words.map(\.end).max() ?? 0
+    }
+
     public var key: String { ayah.map { "\(surah):\($0)" } ?? "\(surah):\(kind.rawValue)" }
 }
 
 public struct PreviewDocument: Equatable, Sendable {
+    /// In time order.
     public let blocks: [PreviewBlock]
     public let durationMs: Int
+    /// When each word begins, every reading of it, in time order.
+    private let wordStarts: [Int]
+
+    init(blocks: [PreviewBlock], durationMs: Int) {
+        self.blocks = blocks
+        self.durationMs = durationMs
+        wordStarts = Set(blocks.flatMap { $0.words.flatMap { $0.readings.map(\.lowerBound) } }).sorted()
+    }
 
     /// The block being heard at `ms`, or the last one started before it (so a pause
     /// between ayahs keeps the ayah just read in view).
     public func blockIndex(at ms: Int) -> Int? {
-        var best: Int?
-        for (i, b) in blocks.enumerated() where b.start <= ms { best = i }
-        return best ?? (blocks.isEmpty ? nil : 0)
+        guard !blocks.isEmpty else { return nil }
+        return max(0, Self.countUpTo(ms, in: blocks, by: \.start) - 1)
     }
 
     /// The word whose reading contains `ms`.
     public func word(at ms: Int) -> PreviewWord? {
-        for b in blocks { for w in b.words where w.readings.contains(where: { $0.contains(ms) && ms < $0.upperBound }) { return w } }
+        guard let i = blockIndex(at: ms) else { return nil }
+        for b in blocks[max(0, i - 1)...i].reversed() {
+            if let w = b.words.first(where: { $0.readings.contains { $0.contains(ms) && ms < $0.upperBound } }) { return w }
+        }
         return nil
+    }
+
+    /// Where the next word begins (`step` 1), or this one or the one before it (-1). Going
+    /// back just after a word began goes to the one before, like a track list.
+    public func wordStart(from ms: Int, step: Int) -> Int? {
+        let i = step > 0 ? Self.countUpTo(ms, in: wordStarts, by: \.self) : Self.countUpTo(ms - 250, in: wordStarts, by: \.self) - 1
+        return wordStarts.indices.contains(i) ? wordStarts[i] : nil
+    }
+
+    /// How many of `items`, sorted by `key`, have one of `ms` or less.
+    private static func countUpTo<T>(_ ms: Int, in items: [T], by key: KeyPath<T, Int>) -> Int {
+        var low = 0, high = items.count
+        while low < high {
+            let mid = (low + high) / 2
+            if items[mid][keyPath: key] <= ms { low = mid + 1 } else { high = mid }
+        }
+        return low
     }
 }
 
@@ -100,6 +140,80 @@ public struct WordLook: Equatable, Sendable {
     }
 }
 
+/// How one word looks now. Each word on screen watches its own, so a frame redraws the word
+/// being recited and not the whole ayah.
+@Observable
+@MainActor
+public final class WordLight {
+    public fileprivate(set) var look = WordLook(sweep: 0, gold: 1)
+    init() {}
+}
+
+/// The lights of a block's words and of its ayah mark.
+@Observable
+@MainActor
+public final class BlockLights {
+    @ObservationIgnored public let words: [WordLight]
+    /// The ayah mark, 0 (dim) to 1.
+    public private(set) var marker = 0.0
+    @ObservationIgnored private let block: PreviewBlock
+    /// -1: not begun, 0: being recited, 1: over and settled. Nothing changes within -1 or 1.
+    @ObservationIgnored private var stage = -1
+
+    public init(_ block: PreviewBlock) {
+        self.block = block
+        words = block.words.map { _ in WordLight() }
+    }
+
+    /// Sets every light for the moment `ms`; returns how many changed.
+    @discardableResult
+    public func update(_ ms: Double) -> Int {
+        let now = ms < Double(block.start) ? -1 : ms > Double(block.end) + WordLook.settleMs ? 1 : 0
+        if now != 0 && now == stage { return 0 }
+        stage = now
+        var changed = 0
+        for (word, light) in zip(block.words, words) {
+            let look = WordLook.at(ms, readings: word.readings)
+            if look != light.look { light.look = look; changed += 1 }
+        }
+        let mark = WordLook.marker(ms, ayahEnd: block.end)
+        if mark != marker { marker = mark; changed += 1 }
+        return changed
+    }
+}
+
+/// A document and its lights at the moment being played.
+@Observable
+@MainActor
+public final class PreviewStage {
+    @ObservationIgnored public let document: PreviewDocument
+    /// The block being heard, or the last one heard.
+    public private(set) var current = 0
+    @ObservationIgnored private var lights: [BlockLights?]
+    @ObservationIgnored private var ms = 0.0
+
+    public init(_ document: PreviewDocument) {
+        self.document = document
+        lights = Array(repeating: nil, count: document.blocks.count)
+    }
+
+    /// A block's lights, made when it first comes on screen.
+    public func lights(_ index: Int) -> BlockLights {
+        if let made = lights[index] { return made }
+        let new = BlockLights(document.blocks[index])
+        new.update(ms)
+        lights[index] = new
+        return new
+    }
+
+    public func update(_ ms: Double) {
+        self.ms = ms
+        let index = document.blockIndex(at: Int(ms)) ?? 0
+        if index != current { current = index }
+        for case let light? in lights { light.update(ms) }
+    }
+}
+
 // MARK: - Loading
 
 /// Builds a preview from an output folder with the engine's own `export`, using two small
@@ -125,9 +239,10 @@ public enum PreviewLoader {
     /// The Isti'adha's words (the engine's text list has none for it).
     static let istiadhaText = ["أَعُوذُ", "بِٱللَّهِ", "مِنَ", "ٱلشَّيْطَٰنِ", "ٱلرَّجِيمِ"]
 
-    public struct Failure: Error, CustomStringConvertible {
+    public struct Failure: LocalizedError, CustomStringConvertible {
         public let message: String
         public var description: String { message }
+        public var errorDescription: String? { message }
         public init(message: String) { self.message = message }
     }
 

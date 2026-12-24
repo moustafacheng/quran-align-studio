@@ -11,6 +11,11 @@ on:
         description: quran-align branch, tag or commit to bundle
         default: main
 
+# A new push to a pull request replaces the run of the one before it: Mac runners are few.
+concurrency:
+  group: macos-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: macos-15   # Apple silicon: the bundled engine is arm64
@@ -38,7 +43,18 @@ jobs:
 
       - name: quran-align commit
         id: engine-ref
-        run: echo "sha=$(git ls-remote https://github.com/moustafacheng/quran-align "$QURAN_ALIGN_REF" | head -n1 | cut -f1)" >> "$GITHUB_OUTPUT"
+        run: |
+          # ls-remote knows branches and tags only; a full commit id is taken as it is.
+          if [[ "$QURAN_ALIGN_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            sha="$QURAN_ALIGN_REF"
+          else
+            sha="$(git ls-remote https://github.com/moustafacheng/quran-align "$QURAN_ALIGN_REF" | head -n1 | cut -f1)"
+          fi
+          if [ -z "$sha" ]; then
+            echo "::error::quran-align has no branch or tag '$QURAN_ALIGN_REF' (a commit needs its full 40-character id)"
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
       - name: Cache the bundled engine
         id: engine-cache
@@ -66,7 +82,7 @@ jobs:
           ls -l build/smoke/pcm.raw
           # Only the bundled bin/ on PATH: proves the app needs nothing installed.
           env -i HOME="$HOME" PATH="/usr/bin:/bin" build/engine/bin/quran-align align build/smoke/in \
-            --out build/smoke/out --progress jsonl --verify | tee build/smoke/events.jsonl | tail -n 3
+            --out build/smoke/out --progress jsonl --verify --clips --jobs 2 | tee build/smoke/events.jsonl | tail -n 3
           build/engine/bin/quran-align validate build/smoke/out/data.json
           python3 -c "import json; d=json.load(open('build/smoke/out/data.json')); print(json.dumps(d['112:1'], ensure_ascii=False)[:400])"
           # The trimmed ffmpeg: mp3 encoding (clips, --cut) and ffprobe.
@@ -80,11 +96,11 @@ jobs:
           ls build/smoke/surah-out build/smoke/surah-out/audio
           build/engine/bin/quran-align validate build/smoke/surah-out/data.json
 
-      - name: Preview reads the smoke test's timings with the engine
+      - name: The app's queue and preview with the engine
         run: |
           set -o pipefail
           STUDIO_SMOKE_ENGINE="$PWD/build/engine" STUDIO_SMOKE_DIR="$PWD/build/smoke" \
-            swift test --filter PreviewEngineTests 2>&1 | tail -n 20
+            swift test --filter 'PreviewEngineTests|QueueEngineTests' 2>&1 | tail -n 30
 
       - name: Build the .app (XcodeGen + xcodebuild, ad-hoc signed)
         run: |

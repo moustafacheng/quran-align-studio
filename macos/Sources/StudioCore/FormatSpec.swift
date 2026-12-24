@@ -34,6 +34,9 @@ public struct FormatSpec: Sendable {
         }
         self.container = container
         file = raw["file"]?.stringValue ?? "\(name).json"
+        if file.hasPrefix("/") || file.split(separator: "/").contains("..") {
+            throw SpecError("file '\(file)' is outside the output folder")
+        }
         key = raw["key"]?.stringValue ?? (scope == .ayah ? "{surah}:{ayah}" : "{surah}")
         if case let .bool(b)? = raw["keep_null"] { keepNull = b } else { keepNull = false }
         indent = raw["indent"]?.intValue
@@ -48,10 +51,11 @@ public struct FormatSpec: Sendable {
     }
 }
 
-public struct SpecError: Error, CustomStringConvertible, Equatable {
+public struct SpecError: LocalizedError, CustomStringConvertible, Equatable {
     public let message: String
     public init(_ message: String) { self.message = message }
     public var description: String { message }
+    public var errorDescription: String? { message }
 }
 
 // MARK: - Fields and rendering (custom.py `render`)
@@ -187,6 +191,7 @@ public enum SpecRenderer {
             rest = rest.dropFirst(p.count)
         }
         let type = rest.first
+        if width > 1000 || (precision ?? 0) > 100 { throw SpecError("cannot format \(quoted(original)): '\(spec)' is too wide") }
         if rest.count > 1 { throw SpecError("cannot format \(quoted(original)): unsupported format spec '\(spec)'") }
         var body: String
         switch (value, type) {

@@ -17,13 +17,22 @@ struct ContentView: View {
                 EngineBanner(problem: problem)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
-            if let error = model.runError {
-                MessageBar(text: error, symbol: "exclamationmark.triangle.fill", tint: Palette.failed) { model.runError = nil }
+            if model.outputFolder == nil && !model.items.isEmpty {
+                ChooseFolderBar()
             }
-            ForEach(model.warnings, id: \.self) { warning in
-                MessageBar(text: warning, symbol: "info.circle.fill", tint: Palette.review) {
-                    model.warnings.removeAll { $0 == warning }
+            // A few at a time, so that they never push the queue out of the window.
+            ForEach(model.notices.prefix(3)) { notice in
+                MessageBar(notice: notice) { model.dismiss(notice) }
+            }
+            if model.notices.count > 3 {
+                HStack {
+                    Text("\(model.notices.count - 3) more").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Dismiss All") { model.dismissAllNotices() }.buttonStyle(.borderless)
                 }
+                .font(.callout)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 5)
             }
 
             ZStack {
@@ -41,7 +50,7 @@ struct ContentView: View {
         }
         .frame(minWidth: 640, minHeight: 420)
         .dropDestination(for: URL.self) { urls, _ in
-            accept(urls)
+            model.accept(urls)
             return true
         } isTargeted: { dropTargeted = $0 }
         .overlay {
@@ -67,14 +76,6 @@ struct ContentView: View {
         .task { model.checkEngine() }
     }
 
-    private func accept(_ urls: [URL]) {
-        if model.outputFolder == nil { model.chooseOutputFolder() }
-        withAnimation(reduceMotion ? nil : Motion.row) { model.add(urls) }
-        if model.outputFolder == nil {
-            model.warnings.append("Choose an output folder (bottom left) to start converting.")
-        }
-    }
-
     // MARK: Queue
 
     private var queue: some View {
@@ -85,12 +86,15 @@ struct ContentView: View {
                                 onReview: { reviewing = item },
                                 onPreview: { if let r = item.previewRequest { openWindow(id: "preview", value: r) } },
                                 onRetry: { model.retry(item) },
-                                onRemove: { withAnimation(reduceMotion ? nil : Motion.row) { model.remove(item) } })
+                                onRemove: { model.remove(item) },
+                                canRemove: model.canRemove(item))
                         .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity),
                                                 removal: .opacity.combined(with: .scale(scale: 0.96))))
                 }
             }
             .padding(12)
+            // Rows glide in, unless there are so many that it would only hold things up.
+            .animation(reduceMotion || model.items.count > 200 ? nil : Motion.row, value: model.items.count)
         }
         .scrollContentBackground(.hidden)
     }
@@ -118,18 +122,18 @@ struct ContentView: View {
             Spacer()
 
             if !model.items.isEmpty {
-                Text("\(model.doneCount) of \(model.items.count) done")
+                Text("\(model.totals.finished) of \(model.totals.files) done")
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
-                    .contentTransition(.numericText(value: Double(model.doneCount)))
-                ProgressTrack(fraction: model.overallFraction, tint: Palette.convert, active: false, height: 4)
+                    .contentTransition(.numericText(value: Double(model.totals.finished)))
+                ProgressTrack(fraction: model.totals.fraction, tint: Palette.convert, active: false, height: 4)
                     .frame(width: 120)
             }
         }
         .font(.callout)
         .padding(.horizontal, 14)
         .frame(height: 34)
-        .animation(reduceMotion ? nil : Motion.progress, value: model.doneCount)
+        .animation(reduceMotion ? nil : Motion.progress, value: model.totals.finished)
     }
 
     // MARK: Toolbar
@@ -141,7 +145,7 @@ struct ContentView: View {
                 panel.allowsMultipleSelection = true
                 panel.canChooseDirectories = true
                 panel.allowedContentTypes = [.audio, .movie]
-                if panel.runModal() == .OK { accept(panel.urls) }
+                if panel.runModal() == .OK { model.accept(panel.urls) }
             } label: {
                 Label("Add Files", systemImage: "plus")
             }
@@ -151,20 +155,36 @@ struct ContentView: View {
             FormatPicker(onCustom: { editingFormat = true })
         }
         ToolbarItemGroup(placement: .primaryAction) {
-            if model.isRunning || model.isExtracting {
+            if model.isStopping {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Stopping…").foregroundStyle(.secondary)
+                }
+                .help("Saving what is done")
+            } else if model.isBusy {
                 Button { model.stop() } label: { Label("Stop", systemImage: "stop.fill") }
-                    .help("Stop after saving what is done")
-            } else if model.waitingCount > 0 {
+                    .help("Stop, and keep what is done")
+            } else if model.totals.stopped > 0 {
+                Button { model.resumeStopped() } label: {
+                    Label("Resume", systemImage: "play.fill").labelStyle(.titleAndIcon)
+                }
+                .disabled(!model.canStart)
+                .help(startHelp("Convert the files that were stopped or are waiting"))
+            } else if model.totals.waiting > 0 {
                 Button { model.startIfReady() } label: { Label("Start", systemImage: "play.fill") }
                     .disabled(!model.canStart)
-                    .help(model.outputFolder == nil ? "Choose an output folder first"
-                          : model.health.isReady ? "Convert the waiting files" : "The engine is not ready (see the banner)")
+                    .help(startHelp("Convert the waiting files"))
             }
             Button { model.clearFinished() } label: { Label("Clear Finished", systemImage: "checklist.checked") }
-                .disabled(model.doneCount == 0)
+                .disabled(model.totals.finished == 0)
                 .help("Remove finished files from the list")
             SettingsLink { Label("Settings", systemImage: "gearshape") }
         }
+    }
+
+    private func startHelp(_ action: String) -> String {
+        if model.outputFolder == nil { return "Choose an output folder first" }
+        return model.health.isReady ? action : "The engine is not ready (see the banner)"
     }
 }
 
@@ -229,18 +249,36 @@ private struct EngineBanner: View {
     }
 }
 
-private struct MessageBar: View {
-    var text: String
-    var symbol: String
-    var tint: Color
-    var dismiss: () -> Void
+private struct ChooseFolderBar: View {
+    @Environment(StudioModel.self) private var model
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: symbol).foregroundStyle(tint)
-            Text(text).lineLimit(3).textSelection(.enabled)
+            Image(systemName: "folder.badge.questionmark").foregroundStyle(Palette.review)
+            Text("Choose where the timestamp files are saved to start converting.")
             Spacer()
-            Button(action: dismiss) { Image(systemName: "xmark") }.buttonStyle(.borderless)
+            Button("Choose Folder…") { model.chooseOutputFolder() }
+        }
+        .font(.callout)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(Palette.review.opacity(0.08))
+    }
+}
+
+private struct MessageBar: View {
+    var notice: Notice
+    var dismiss: () -> Void
+    private var tint: Color { notice.kind == .error ? Palette.failed : Palette.review }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: notice.kind == .error ? "exclamationmark.triangle.fill" : "info.circle.fill").foregroundStyle(tint)
+            Text(notice.text).lineLimit(3).textSelection(.enabled)
+            Spacer()
+            Button(action: dismiss) { Image(systemName: "xmark") }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Dismiss")
         }
         .font(.callout)
         .padding(.horizontal, 14)

@@ -14,6 +14,8 @@ struct FormatEditorView: View {
     @State private var preview: FormatSpec.Preview?
     @State private var error: String?
     @State private var saveError: String?
+    @State private var question: CustomFormatStore.SaveQuestion?
+    @State private var confirmingDelete = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -43,16 +45,20 @@ struct FormatEditorView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            Text(editing.map { "Edit \($0.deletingPathExtension().lastPathComponent)" } ?? "New Custom Format")
+            Text(editing.map { "Edit \(name($0))" } ?? "New Custom Format")
                 .font(.headline)
             Spacer()
-            Menu("Start From") {
-                Button("Compact (example)") { load(CustomFormatStore.starter, from: nil) }
-                if !model.customFormats.isEmpty {
-                    Divider()
+            Menu("Open") {
+                Section("New from") {
+                    Button("Compact (example)") { load(CustomFormatStore.starter, from: nil) }
                     ForEach(model.customFormats, id: \.self) { url in
-                        Button(url.deletingPathExtension().lastPathComponent) {
-                            if let t = try? String(contentsOf: url, encoding: .utf8) { load(t, from: url) }
+                        Button("Copy of \(name(url))") { open(url, copy: true) }
+                    }
+                }
+                if !model.customFormats.isEmpty {
+                    Section("Edit") {
+                        ForEach(model.customFormats, id: \.self) { url in
+                            Button(name(url)) { open(url, copy: false) }
                         }
                     }
                 }
@@ -118,12 +124,12 @@ struct FormatEditorView: View {
                 Text(saveError).foregroundStyle(Palette.failed).font(.callout)
             }
             if let editing {
-                Button("Delete Format", role: .destructive) {
-                    try? model.formatStore.delete(editing)
-                    if model.format == .custom(editing) { model.format = .qul }
-                    dismiss()
-                    onClose(nil)
-                }
+                Button("Delete Format…", role: .destructive) { confirmingDelete = true }
+                    .confirmationDialog("Delete “\(name(editing))”?", isPresented: $confirmingDelete) {
+                        Button("Delete", role: .destructive) { delete(editing) }
+                    } message: {
+                        Text("Files already converted with it are kept.")
+                    }
             }
             Spacer()
             Button("Cancel") { dismiss(); onClose(nil) }
@@ -133,11 +139,60 @@ struct FormatEditorView: View {
                 .disabled(error != nil)
         }
         .padding(14)
+        .confirmationDialog(questionTitle, isPresented: Binding(get: { question != nil }, set: { if !$0 { question = nil } }),
+                            presenting: question) { question in
+            switch question {
+            case .replace:
+                Button("Replace", role: .destructive) { store(replacing: nil) }
+            case let .rename(from: old, to: _):
+                Button("Rename") { store(replacing: old) }
+                Button("Keep Both") { store(replacing: nil) }
+            }
+        } message: { question in
+            switch question {
+            case .replace: Text("The format saved under this name will be lost. To keep it, change \"name\" in the text.")
+            case .rename: Text("The name in the text has changed. Keep the format under its old name too?")
+            }
+        }
+    }
+
+    private var questionTitle: String {
+        switch question {
+        case let .replace(url): return "Replace “\(name(url))”?"
+        case let .rename(from: old, to: new): return "Rename “\(name(old))” to “\(new)”?"
+        case nil: return ""
+        }
+    }
+
+    private func name(_ url: URL) -> String { url.deletingPathExtension().lastPathComponent }
+
+    private func open(_ url: URL, copy: Bool) {
+        do {
+            if copy {
+                load(try model.formatStore.copy(of: url), from: nil)
+            } else {
+                load(try String(contentsOf: url, encoding: .utf8), from: url)
+            }
+        } catch {
+            saveError = "Could not open \(name(url)): \(error.localizedDescription)"
+        }
+    }
+
+    private func delete(_ url: URL) {
+        do {
+            try model.formatStore.delete(url)
+            if model.format == .custom(url) { model.format = .qul }
+            dismiss()
+            onClose(nil)
+        } catch {
+            saveError = error.localizedDescription
+        }
     }
 
     private func load(_ t: String, from url: URL?) {
         text = t
         editing = url
+        saveError = nil
     }
 
     private func render() {
@@ -145,8 +200,6 @@ struct FormatEditorView: View {
             let spec = try FormatSpec(text: text)
             preview = try spec.preview(repeatsInline: model.repeatsInline)
             error = nil
-        } catch let e as SpecError {
-            error = e.message
         } catch {
             self.error = error.localizedDescription
         }
@@ -154,12 +207,21 @@ struct FormatEditorView: View {
 
     private func save() {
         do {
-            let url = try model.formatStore.save(text)
-            if let editing, editing != url { try? model.formatStore.delete(editing) }
+            if let asked = try model.formatStore.question(saving: text, editing: editing) {
+                question = asked
+            } else {
+                store(replacing: editing)
+            }
+        } catch {
+            saveError = error.localizedDescription
+        }
+    }
+
+    private func store(replacing old: URL?) {
+        do {
+            let url = try model.formatStore.save(text, replacing: old)
             dismiss()
             onClose(url)
-        } catch let e as SpecError {
-            saveError = e.message
         } catch {
             saveError = error.localizedDescription
         }

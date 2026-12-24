@@ -20,7 +20,7 @@ public struct EngineEvent: Decodable, Sendable, Equatable {
     public var phases: [String]?
     public var out: String?
 
-    // detected
+    // detected, and again in file_done
     public var layout: String?
     public var surahs: [Int]?
     public var firstAyah: Int?
@@ -42,6 +42,8 @@ public struct EngineEvent: Decodable, Sendable, Equatable {
     public var flags: Int?
     public var failures: Int?
     public var outputs: [String]?
+    /// The timings are there, but the cut or the self-check could not be done.
+    public var problems: [String]?
 
     // error, warning
     public var message: String?

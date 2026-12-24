@@ -3,9 +3,9 @@ import Foundation
 /// Where the `quran-align` engine comes from.
 ///
 /// The app looks, in order, for:
-/// 1. an engine bundled inside the app (`Contents/Resources/engine/bin/quran-align`, with
+/// 1. a path the user set in Settings;
+/// 2. an engine bundled inside the app (`Contents/Resources/engine/bin/quran-align`, with
 ///    ffmpeg next to it and the model in `engine/models/`), see docs/engine.md;
-/// 2. a path the user set in Settings;
 /// 3. a `quran-align` the user installed (pipx, pip, Homebrew), in the usual places and on
 ///    the login shell's PATH (apps opened from Finder do not get the shell's PATH).
 public struct EngineLocation: Equatable, Sendable {
@@ -62,14 +62,16 @@ public enum EngineLocator {
     }
 
     public static func find(customPath: String?, bundle: Bundle = .main, askLoginShell: Bool = true) -> EngineLocation? {
-        if let b = bundled(in: bundle) { return b }
         if let custom = customPath?.trimmingCharacters(in: .whitespaces), !custom.isEmpty {
             let url = URL(fileURLWithPath: (custom as NSString).expandingTildeInPath)
-            if FileManager.default.isExecutableFile(atPath: url.path) {
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue,
+               FileManager.default.isExecutableFile(atPath: url.path) {
                 return EngineLocation(executable: url, source: .custom, modelFile: nil)
             }
             return nil  // the user asked for this one; don't quietly use another
         }
+        if let b = bundled(in: bundle) { return b }
         for folder in commonFolders {
             let path = "\(folder)/\(executableName)"
             if FileManager.default.isExecutableFile(atPath: path) {
@@ -84,22 +86,14 @@ public enum EngineLocator {
 
     /// `command -v NAME` in the user's login shell, with a short timeout.
     public static func loginShellLookup(_ name: String) -> String? {
-        let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: shell)
-        p.arguments = ["-l", "-c", "command -v \(name)"]
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
-        p.standardInput = FileHandle.nullDevice
-        do { try p.run() } catch { return nil }
-        let deadline = Date().addingTimeInterval(4)
-        while p.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
-        if p.isRunning { p.terminate(); return nil }
-        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard p.terminationStatus == 0, text.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: text) else { return nil }
-        return text
+        let environment = ProcessInfo.processInfo.environment
+        let shell = environment["SHELL"] ?? "/bin/zsh"
+        guard let (status, text) = try? ToolProcess.capture(URL(fileURLWithPath: shell), ["-l", "-c", "command -v \(name)"],
+                                                            env: environment, timeout: 4), status == 0 else { return nil }
+        // A login profile may print things of its own before the answer.
+        let answer = text.split(separator: "\n").last.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+        guard answer.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: answer) else { return nil }
+        return answer
     }
 
     /// The environment the engine runs with: a PATH that finds ffmpeg, unbuffered Python
@@ -141,11 +135,16 @@ public struct EngineHealth: Equatable, Sendable {
     public var modelPresent = false
     public var modelPath: String?
     public var ffmpegPath: String?
+    /// The path set in Settings, when there is one.
+    public var customPath: String?
 
     public var isReady: Bool { location != nil && version != nil && modelPresent && ffmpegPath != nil }
 
     public var problem: String? {
         if location == nil {
+            if let customPath {
+                return "There is no quran-align at the path set in Settings (\(customPath)). Correct it, or clear it to use the app's own engine."
+            }
             if EngineLocator.hasUnusableBundledEngine() {
                 return "This build's engine needs a Mac with Apple silicon. Install quran-align to use the app on this Mac."
             }
@@ -162,6 +161,7 @@ public struct EngineHealth: Equatable, Sendable {
     /// Runs `quran-align --version` and `quran-align model`. Call off the main thread.
     public static func check(customPath: String?) -> EngineHealth {
         var h = EngineHealth()
+        if let path = customPath?.trimmingCharacters(in: .whitespaces), !path.isEmpty { h.customPath = path }
         guard let engine = EngineLocator.find(customPath: customPath) else { return h }
         h.location = engine
         let env = EngineLocator.environment(for: engine)
@@ -181,20 +181,6 @@ public struct EngineHealth: Equatable, Sendable {
 
     static func runCapturing(_ engine: EngineLocation, _ args: [String], env: [String: String],
                              timeout: TimeInterval = 30) throws -> (Int32, String) {
-        let p = Process()
-        p.executableURL = engine.executable
-        p.arguments = args
-        p.environment = env
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = out
-        p.standardInput = FileHandle.nullDevice
-        try p.run()
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        let deadline = Date().addingTimeInterval(timeout)
-        while p.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
-        if p.isRunning { p.terminate() }
-        p.waitUntilExit()
-        return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+        try ToolProcess.capture(engine.executable, args, env: env, timeout: timeout)
     }
 }

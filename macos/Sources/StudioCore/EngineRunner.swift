@@ -33,37 +33,18 @@ public final class EngineRunner: @unchecked Sendable {
         process.standardOutput = stdout
         process.standardError = stderr
 
-        let outLines = LineBox()
-        let errLines = LineBox()
-        let stdoutDone = DispatchSemaphore(value: 0)
-        let stderrDone = DispatchSemaphore(value: 0)
-
-        stdout.fileHandleForReading.readabilityHandler = { handle in
-            let data = handle.availableData
-            if data.isEmpty {
-                handle.readabilityHandler = nil
-                for line in outLines.buffer.finish() { if let e = EngineEvent.parse(line: line) { continuation.yield(.event(e)) } }
-                stdoutDone.signal()
-                return
-            }
-            for line in outLines.buffer.append(data) {
-                if let e = EngineEvent.parse(line: line) { continuation.yield(.event(e)) }
-            }
+        let outLines = LineBox(), errLines = LineBox()
+        @Sendable func send(_ lines: [String]) {
+            for line in lines { if let e = EngineEvent.parse(line: line) { continuation.yield(.event(e)) } }
         }
-        stderr.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            if data.isEmpty {
-                handle.readabilityHandler = nil
-                self?.keepStderr(errLines.buffer.finish())
-                stderrDone.signal()
-                return
-            }
-            self?.keepStderr(errLines.buffer.append(data))
-        }
+        let outReader = PipeReader(stdout) { send(outLines.buffer.append($0)) }
+        let errReader = PipeReader(stderr) { [weak self] in self?.keepStderr(errLines.buffer.append($0)) }
         process.terminationHandler = { [weak self] p in
-            // Let the readers drain what is left in the pipes before saying the run ended.
-            _ = stdoutDone.wait(timeout: .now() + 2)
-            _ = stderrDone.wait(timeout: .now() + 2)
+            // Everything it said comes before the news that it ended.
+            outReader.finish()
+            errReader.finish()
+            send(outLines.buffer.finish())
+            self?.keepStderr(errLines.buffer.finish())
             continuation.yield(.exited(status: p.terminationStatus, stderrTail: self?.stderrTail ?? []))
             continuation.finish()
         }
@@ -71,18 +52,19 @@ public final class EngineRunner: @unchecked Sendable {
             if case .cancelled = reason { self?.stop() }
         }
         try process.run()
+        outReader.start()
+        errReader.start()
         return stream
     }
 
     /// Asks the engine to stop the way Ctrl-C does: it finishes writing the formats for
-    /// the files already done and sends `run_done` with `interrupted`.
+    /// the files already done and sends `run_done` with `interrupted`. Writing them takes a
+    /// moment for a whole Quran, so it is only ended by force when it has clearly hung.
     public func stop() {
         guard process.isRunning else { return }
         process.interrupt()
         let p = process
-        DispatchQueue.global().asyncAfter(deadline: .now() + 15) {
-            if p.isRunning { p.terminate() }
-        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 90) { ToolProcess.end(p) }
     }
 
     public var isRunning: Bool { process.isRunning }
@@ -101,8 +83,8 @@ public final class EngineRunner: @unchecked Sendable {
     }
 }
 
-/// A line buffer the pipe readers can share (each pipe's handler runs one call at a time).
-private final class LineBox: @unchecked Sendable {
+/// A line buffer for one pipe's reader, which makes one call at a time.
+final class LineBox: @unchecked Sendable {
     var buffer = LineBuffer()
 }
 
