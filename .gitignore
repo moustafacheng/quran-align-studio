@@ -1,0 +1,10 @@
+.DS_Store
+# Swift / Xcode
+macos/.build/
+macos/.swiftpm/
+macos/build/
+macos/*.xcodeproj/
+macos/Resources/Info.plist
+DerivedData/
+xcuserdata/
+*.xcuserstate

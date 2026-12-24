@@ -1,0 +1,122 @@
+name: macOS app
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths: ["macos/**", ".github/workflows/macos.yml"]
+  workflow_dispatch:
+    inputs:
+      quran_align_ref:
+        description: quran-align branch, tag or commit to bundle
+        default: main
+
+jobs:
+  build:
+    runs-on: macos-15   # Apple silicon: the bundled engine is arm64
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: macos
+        shell: bash
+    env:
+      QURAN_ALIGN_REF: ${{ inputs.quran_align_ref || 'main' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.4.app || true
+          xcodebuild -version
+          swift --version
+
+      - name: Build (Swift package)
+        run: swift build
+
+      - name: Test StudioCore
+        run: swift test
+
+      - name: quran-align commit
+        id: engine-ref
+        run: echo "sha=$(git ls-remote https://github.com/moustafacheng/quran-align "$QURAN_ALIGN_REF" | head -n1 | cut -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the bundled engine
+        id: engine-cache
+        uses: actions/cache@v4
+        with:
+          path: macos/build/engine
+          key: engine-arm64-${{ steps.engine-ref.outputs.sha }}-${{ hashFiles('macos/scripts/build-engine.sh') }}
+
+      - name: Build the bundled engine (Python, quran-align, ffmpeg, model)
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          QURAN_ALIGN_SPEC: git+https://github.com/moustafacheng/quran-align@${{ steps.engine-ref.outputs.sha }}
+        run: scripts/build-engine.sh
+
+      - name: Smoke test the engine on real audio (Al-Ikhlas, Alafasy)
+        run: |
+          set -o pipefail
+          mkdir -p build/smoke/in
+          for a in 001 002 003 004; do
+            curl -fsSL "https://everyayah.com/data/Alafasy_128kbps/112$a.mp3" -o "build/smoke/in/112$a.mp3"
+          done
+          # The decode quran-word-align runs, with ffmpeg's own messages visible.
+          build/engine/bin/ffmpeg -hide_banner -v verbose -i build/smoke/in/112001.mp3 -ac 1 -ar 16000 -f f32le - > build/smoke/pcm.raw
+          ls -l build/smoke/pcm.raw
+          # Only the bundled bin/ on PATH: proves the app needs nothing installed.
+          env -i HOME="$HOME" PATH="/usr/bin:/bin" build/engine/bin/quran-align align build/smoke/in \
+            --out build/smoke/out --progress jsonl --verify | tee build/smoke/events.jsonl | tail -n 3
+          build/engine/bin/quran-align validate build/smoke/out/data.json
+          python3 -c "import json; d=json.load(open('build/smoke/out/data.json')); print(json.dumps(d['112:1'], ensure_ascii=False)[:400])"
+          # The trimmed ffmpeg: mp3 encoding (clips, --cut) and ffprobe.
+          build/engine/bin/ffmpeg -v error -y -ss 0.5 -i build/smoke/in/112001.mp3 -t 1 -c:a libmp3lame -b:a 64k build/smoke/clip.mp3
+          build/engine/bin/ffprobe -v error -show_entries format=duration -of csv=p=0 build/smoke/clip.mp3
+          # Surah mode and cutting: the four ayahs joined into one surah file (mp3 frames concatenate).
+          mkdir -p build/smoke/surah
+          cat build/smoke/in/112001.mp3 build/smoke/in/112002.mp3 build/smoke/in/112003.mp3 build/smoke/in/112004.mp3 > build/smoke/surah/112.mp3
+          env -i HOME="$HOME" PATH="/usr/bin:/bin" build/engine/bin/quran-align align build/smoke/surah/112.mp3 \
+            --out build/smoke/surah-out --cut --output both --progress text
+          ls build/smoke/surah-out build/smoke/surah-out/audio
+          build/engine/bin/quran-align validate build/smoke/surah-out/data.json
+
+      - name: Preview reads the smoke test's timings with the engine
+        run: |
+          set -o pipefail
+          STUDIO_SMOKE_ENGINE="$PWD/build/engine" STUDIO_SMOKE_DIR="$PWD/build/smoke" \
+            swift test --filter PreviewEngineTests 2>&1 | tail -n 20
+
+      - name: Build the .app (XcodeGen + xcodebuild, ad-hoc signed)
+        run: |
+          set -o pipefail
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -project QuranAlignStudio.xcodeproj -scheme QuranAlignStudioApp -configuration Release \
+            -derivedDataPath build/dd CODE_SIGN_IDENTITY=- build | tail -n 30
+          APP="build/dd/Build/Products/Release/Quran Align Studio.app"
+          test -x "$APP/Contents/Resources/engine/bin/quran-align"
+          test -f "$APP/Contents/Resources/AmiriQuran-Regular.ttf"
+          "$APP/Contents/Resources/engine/bin/quran-align" --version
+          codesign --verify --verbose=2 "$APP" || true
+          du -sh "$APP"
+          echo "Largest parts of the bundled engine:"
+          du -sh "$APP"/Contents/Resources/engine/* "$APP"/Contents/Resources/engine/bin/* \
+            "$APP"/Contents/Resources/engine/python/lib/python3*/site-packages/* | sort -h | tail -n 15
+          ditto -c -k --keepParent "$APP" build/QuranAlignStudio.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QuranAlignStudio-app
+          path: macos/build/QuranAlignStudio.zip
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-test-output
+          path: |
+            macos/build/smoke/out/data.json
+            macos/build/smoke/out/verify.json
+            macos/build/smoke/events.jsonl
+            macos/build/smoke/surah-out/surah-data.json
+          if-no-files-found: ignore
