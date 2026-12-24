@@ -10,6 +10,7 @@ struct FileRowView: View {
     var onPreview: () -> Void
     var onRetry: () -> Void
     var onRemove: () -> Void
+    var canRemove: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
@@ -62,9 +63,9 @@ struct FileRowView: View {
                 Button("Show Extracted mp3") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
             }
             if item.canPreview { Button("Preview with Text…", action: onPreview) }
-            if item.flagCount + item.failureCount > 0 { Button("Review Spots…", action: onReview) }
-            if item.isFinished { Button(item.state == .done ? "Convert Again" : "Try Again", action: onRetry) }
-            if !item.isActive {
+            if item.spotCount > 0 { Button("Review Spots…", action: onReview) }
+            if item.isFinished { Button(item.hasResult ? "Convert Again" : "Try Again", action: onRetry) }
+            if canRemove {
                 Divider()
                 Button("Remove from List", action: onRemove)
             }
@@ -99,12 +100,14 @@ struct FileRowView: View {
                     .contentTransition(.numericText(value: item.verifyFraction))
                     .motion(Motion.progress, value: percent(item.verifyFraction), reduce: reduceMotion)
             }
-        case .done:
-            Text(doneText)
-        case let .skipped(reason):
-            Text(reason.capitalizedFirst)
+        case .done, .skipped:
+            if let problem = item.problems.first {
+                Text(problem.capitalizedFirst).foregroundStyle(Palette.review).help(item.problems.joined(separator: "\n"))
+            } else {
+                Text(doneText).help(item.state == .skipped ? "This file and the settings have not changed since it was converted" : "")
+            }
         case let .failed(message):
-            Text(friendly(message)).foregroundStyle(Palette.failed).help(message)
+            Text(message.capitalizedFirst).foregroundStyle(Palette.failed).help(message)
         case .stopped:
             Text("Stopped")
         }
@@ -113,10 +116,12 @@ struct FileRowView: View {
     private var doneText: String {
         var parts: [String] = []
         if let n = item.ayahCount { parts.append(n == 1 ? "1 ayah" : "\(n) ayahs") }
-        if let start = item.startedAt, let end = item.finishedAt {
+        if item.state == .skipped {
+            parts.append("already converted")
+        } else if let start = item.startedAt, let end = item.finishedAt {
             parts.append(Duration.seconds(end.timeIntervalSince(start)).formatted(.units(allowed: [.minutes, .seconds], width: .narrow)))
         }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: " · ").capitalizedFirst
     }
 
     @ViewBuilder private var chips: some View {
@@ -182,12 +187,14 @@ struct FileRowView: View {
 
     @ViewBuilder private var trailing: some View {
         switch item.state {
-        case .done:
-            if item.flagCount + item.failureCount > 0 {
+        case .done, .skipped:
+            if item.spotCount > 0 {
+                // Not "Failed": that is a file with no timings at all.
                 Button(action: onReview) {
-                    Label(item.failureCount > 0 ? "Failed" : "Review \(item.flagCount)",
+                    Label(item.failureCount > 0 ? "Errors \(item.failureCount)" : "Review \(item.flagCount)",
                           systemImage: item.failureCount > 0 ? "xmark.octagon" : "ear")
                 }
+                .help(item.failureCount > 0 ? "The self-check found timings that cannot be right" : "Spots worth a listen")
                 .buttonStyle(.bordered)
                 .tint(item.failureCount > 0 ? Palette.failed : Palette.review)
                 .controlSize(.small)
@@ -201,15 +208,20 @@ struct FileRowView: View {
             } else {
                 revealButton
             }
-        case .failed, .stopped:
+        case .failed:
             Button("Try Again", action: onRetry)
                 .controlSize(.small)
-        case .waiting, .skipped:
-            Button(action: onRemove) { Image(systemName: "xmark.circle.fill") }
-                .buttonStyle(.plain)
-                .foregroundStyle(.tertiary)
-                .opacity(hovering ? 1 : 0)
-                .help("Remove from the list")
+        case .stopped:
+            Button("Resume", action: onRetry)
+                .controlSize(.small)
+        case .waiting:
+            if canRemove {
+                Button(action: onRemove) { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(hovering ? .secondary : .tertiary)
+                    .help("Remove from the list")
+                    .accessibilityLabel("Remove from the list")
+            }
         case .converting, .checking, .extracting:
             EmptyView()
         }
@@ -226,6 +238,7 @@ struct FileRowView: View {
             }
             .buttonStyle(.plain)
             .help("Preview: play the recitation with each word lit as the timings say")
+            .accessibilityLabel("Preview")
             .transition(.scale(scale: 0.6).combined(with: .opacity))
         }
     }
@@ -239,6 +252,7 @@ struct FileRowView: View {
         .buttonStyle(.plain)
         .foregroundStyle(.secondary)
         .help("Show the output folder")
+        .accessibilityLabel("Show the output folder")
     }
 
     private var borderColor: Color {
@@ -251,17 +265,6 @@ struct FileRowView: View {
     }
 
     private func percent(_ f: Double) -> Int { Int((f * 100).rounded(.down)) }
-
-    /// "NothingHeard: 067.mp3: no ayah could..." -> "No ayah could ..."
-    private func friendly(_ message: String) -> String {
-        if message.contains("'ffmpeg'") || message.contains("ffprobe could not read") {
-            return "Could not read this audio file"
-        }
-        var m = message
-        if let colon = m.range(of: ": "), !m[..<colon.lowerBound].contains(" ") { m = String(m[colon.upperBound...]) }
-        if let colon = m.range(of: ": "), m[..<colon.lowerBound].hasSuffix(item.name) { m = String(m[colon.upperBound...]) }
-        return m.capitalizedFirst
-    }
 }
 
 /// The animated symbol at the start of a row.
@@ -287,11 +290,10 @@ private struct StatusIcon: View {
         case .extracting: return "film"
         case .converting: return "waveform"
         case .checking: return "checkmark.shield"
-        case .done:
+        case .done, .skipped:
             if item.failureCount > 0 { return "xmark.octagon.fill" }
             if item.flagCount > 0 { return "ear.fill" }
             return item.verdict == "verified" ? "checkmark.seal.fill" : "checkmark.circle.fill"
-        case .skipped: return "arrow.uturn.forward"
         case .failed: return "exclamationmark.triangle.fill"
         case .stopped: return "stop.fill"
         }
@@ -299,10 +301,10 @@ private struct StatusIcon: View {
 
     private var tint: Color {
         switch item.state {
-        case .waiting, .skipped, .stopped, .extracting: return .secondary
+        case .waiting, .stopped, .extracting: return .secondary
         case .converting: return Palette.convert
         case .checking: return Palette.verify
-        case .done:
+        case .done, .skipped:
             if item.failureCount > 0 { return Palette.failed }
             if item.flagCount > 0 { return Palette.review }
             return Palette.verified

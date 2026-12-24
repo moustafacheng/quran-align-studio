@@ -10,10 +10,11 @@ download is the model, once.
 
 `EngineLocator` (macos/Sources/StudioCore/Engine.swift), in this order:
 
-1. **Bundled** (the default for releases): `Quran Align Studio.app/Contents/Resources/engine/bin/quran-align`, with
+1. **Custom path** set in Settings > Engine. If there is no engine there the app says so,
+   and does not quietly use another.
+2. **Bundled** (the default for releases): `Quran Align Studio.app/Contents/Resources/engine/bin/quran-align`, with
    ffmpeg in the same `bin/` and the model in `engine/models/*.onnx` (passed to the CLI as
    `QURAN_ALIGN_MODEL_FILE`, so it never downloads anything).
-2. **Custom path** set in Settings > Engine.
 3. **Installed**: `~/.local/bin` (pipx), `/opt/homebrew/bin`, `/usr/local/bin`,
    `~/Library/Python/3.x/bin` (pip --user), then `command -v quran-align` in the login
    shell, because apps opened from Finder do not get the Terminal's PATH.
@@ -65,5 +66,13 @@ Not done yet:
 ## Stopping
 
 Stop sends SIGINT, like Ctrl-C: the engine writes the formats for the files already done
-(`run_done` with `interrupted`), and the rows still running show *Stopped*. If it has not
-exited 15 s later it is terminated.
+(`run_done` with `interrupted`), and the rows still running or waiting show *Stopped*. The
+toolbar says *Stopping…* until it has exited; if that takes more than 90 s it is terminated.
+*Resume* then converts the stopped rows. Stopping also ends the ffmpeg that takes the audio out
+of a video.
+
+## Long lists of files
+
+Files are named on the command line, which on macOS holds 1 MB: enough for a whole Quran of
+ayah files in an ordinary folder. Longer lists are written to a temporary file and given with
+`--files-from`, an option quran-align got in its second review (see its CHANGELOG).

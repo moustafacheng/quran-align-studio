@@ -69,6 +69,9 @@ extension JSONValue {
 private struct JSONParser {
     let s: [Unicode.Scalar]
     var i = 0
+    /// Lists and objects open at this point. Limited, as each level uses the call stack.
+    var depth = 0
+    static let deepest = 200
     init(_ s: [Unicode.Scalar]) { self.s = s }
 
     var atEnd: Bool { i >= s.count }
@@ -101,6 +104,9 @@ private struct JSONParser {
 
     mutating func value() throws -> JSONValue {
         guard let c = peek else { throw error("unexpected end of text") }
+        depth += 1
+        defer { depth -= 1 }
+        if depth > Self.deepest { throw error("nested too deeply") }
         switch c {
         case "{": return try object()
         case "[": return try array()
@@ -174,6 +180,7 @@ private struct JSONParser {
                         i += 1
                         try expect("u")
                         let low = try hex4()
+                        guard (0xDC00...0xDFFF).contains(low) else { throw error("bad \\u escape: not a surrogate pair") }
                         code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
                     }
                     guard let scalar = Unicode.Scalar(code) else { throw error("bad \\u escape") }

@@ -41,6 +41,15 @@ targets:
             CFBundleTypeRole: Viewer
             LSHandlerRank: Alternate
             LSItemContentTypes: [public.audio, public.mp3]
+          # The audio track of a video, and folders of recordings (dropped on the Dock icon).
+          - CFBundleTypeName: Video
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.movie]
+          - CFBundleTypeName: Folder
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.folder]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.moustafacheng.QuranAlignStudio

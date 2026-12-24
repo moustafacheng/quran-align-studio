@@ -1,4 +1,5 @@
 import AppKit
+import StudioCore
 import SwiftUI
 
 @main
@@ -8,6 +9,7 @@ struct QuranAlignStudioApp: App {
 
     init() {
         QuranFont.register()
+        PlayableAudio.clear()
     }
 
     var body: some Scene {
@@ -29,6 +31,7 @@ struct QuranAlignStudioApp: App {
                     .environment(model)
             }
         }
+        .handlesExternalEvents(matching: [])     // files opened with the app go to its queue
         .defaultSize(width: 920, height: 680)
         .windowToolbarStyle(.unifiedCompact)
 
@@ -41,7 +44,21 @@ struct QuranAlignStudioApp: App {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    weak var model: StudioModel?
+    weak var model: StudioModel? {
+        didSet {
+            guard let model, !opened.isEmpty else { return }
+            model.accept(opened)
+            opened = []
+        }
+    }
+    /// Files opened with the app before its window was there.
+    private var opened: [URL] = []
+
+    /// "Open With" in Finder, and files dropped on the Dock icon.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        let files = urls.filter(\.isFileURL)
+        if let model { model.accept(files) } else { opened += files }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Run as a normal app with a Dock icon and menu bar, also when started with
@@ -55,10 +72,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Quitting during a run asks first, then lets the engine save the files already done
     /// instead of leaving it running on its own.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let model, model.isRunning || model.isExtracting else { return .terminateNow }
+        guard let model, model.isBusy else { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = "Stop converting and quit?"
-        alert.informativeText = "Files already converted are saved. Files still converting will need to be converted again."
+        alert.informativeText = "Files already converted are saved. Drop the others again next time to go on from there."
         alert.addButton(withTitle: "Stop and Quit")
         alert.addButton(withTitle: "Keep Converting")
         guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }

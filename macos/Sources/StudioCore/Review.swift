@@ -27,6 +27,7 @@ public struct ReviewSpot: Identifiable, Equatable, Sendable {
         case "low_confidence": return "Low confidence"
         case "opening": return "Basmala, Isti'adha or repeat"
         case "repaired": return "Fixed by the engine"
+        case "incomplete": return "Recording may be incomplete"
         default: return kind.replacingOccurrences(of: "_", with: " ").capitalized
         }
     }
@@ -39,6 +40,7 @@ public struct ReviewSpot: Identifiable, Equatable, Sendable {
         case "short_word", "long_word": return "ruler"
         case "low_confidence": return "questionmark.circle"
         case "repaired": return "wrench.adjustable"
+        case "incomplete": return "text.badge.minus"
         default: return "ear"
         }
     }

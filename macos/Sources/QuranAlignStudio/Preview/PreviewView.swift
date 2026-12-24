@@ -28,14 +28,15 @@ struct PreviewView: View {
                                        description: Text(message))
                     .transition(.opacity)
             case .ready:
-                if let doc = player.document {
+                if let stage = player.stage {
                     VStack(spacing: 0) {
                         switch mode {
-                        case .page: PageText(document: doc, player: player, textSize: textSize)
-                        case .scroll: ScrollText(document: doc, player: player, textSize: textSize)
+                        case .page: PageText(stage: stage, player: player, textSize: textSize)
+                        case .scroll: ScrollText(stage: stage, player: player, textSize: textSize)
                         }
-                        TransportBar(player: player, document: doc, textSize: $textSize, mode: $mode)
+                        TransportBar(player: player, document: stage.document, textSize: $textSize, mode: $mode)
                     }
+                    .background(StageClock(stage: stage, player: player))
                     .transition(.opacity)
                 }
             }
@@ -44,8 +45,42 @@ struct PreviewView: View {
         .frame(minWidth: 620, minHeight: 440)
         .preferredColorScheme(.dark)
         .navigationTitle(request.title)
-        .task(id: request) { await player.load(request, engine: model.health.location) }
+        .task(id: source) {
+            // A window restored at launch is here before the engine was looked for.
+            guard model.engineWasChecked else {
+                if !model.checkingEngine { model.checkEngine() }
+                return
+            }
+            await player.load(request, engine: model.health.location)
+        }
         .onDisappear { player.close() }
+    }
+
+    /// What the preview is read from: it is read again when any of this changes.
+    private var source: Source {
+        Source(request: request, conversion: model.conversionCount(of: request.audio),
+               engineWasChecked: model.engineWasChecked, engine: model.health.location)
+    }
+
+    private struct Source: Equatable {
+        var request: PreviewRequest
+        var conversion: Int
+        var engineWasChecked: Bool
+        var engine: EngineLocation?
+    }
+}
+
+/// Moves the lights with the sound on every frame. It draws nothing: the words that change
+/// redraw themselves, and nothing is laid out again.
+private struct StageClock: View {
+    var stage: PreviewStage
+    var player: PreviewPlayer
+
+    var body: some View {
+        TimelineView(.animation(paused: !player.isPlaying)) { _ in
+            Color.clear.onChange(of: player.now, initial: true) { _, ms in stage.update(ms) }
+        }
+        .accessibilityHidden(true)
     }
 }
 
@@ -59,64 +94,55 @@ enum PreviewMode: String, CaseIterable {
 /// One ayah (or Basmala) in the middle of the window. When the next one starts, the old
 /// page lifts and fades out while the new one rises into place, as in the videos.
 private struct PageText: View {
-    var document: PreviewDocument
+    var stage: PreviewStage
     var player: PreviewPlayer
     var textSize: Double
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(paused: !player.isPlaying)) { _ in
-            let ms = player.now
-            let index = document.blockIndex(at: Int(ms)) ?? 0
-            let block = document.blocks[index]
-            ZStack {
-                // Long ayahs step down in size until they fit, like the videos' size ladder.
-                ViewThatFits(in: .vertical) {
-                    ForEach([1.0, 0.86, 0.74, 0.62, 0.5], id: \.self) { scale in
-                        BlockView(block: block, ms: ms, isCurrent: true, textSize: textSize * scale, showsLabel: true) {
-                            player.seek(to: Double($0))
-                        }
-                    }
-                    ScrollView {
-                        BlockView(block: block, ms: ms, isCurrent: true, textSize: textSize * 0.5, showsLabel: true) {
-                            player.seek(to: Double($0))
-                        }
-                    }
+        // Worked out again only when the ayah, the window or the text size changes.
+        let block = stage.document.blocks[stage.current]
+        let lights = stage.lights(stage.current)
+        ZStack {
+            // Long ayahs step down in size until they fit, like the videos' size ladder.
+            ViewThatFits(in: .vertical) {
+                ForEach([1.0, 0.86, 0.74, 0.62, 0.5], id: \.self) { scale in
+                    BlockView(block: block, lights: lights, isCurrent: true, textSize: textSize * scale, onSeek: { player.seek(to: Double($0)) })
                 }
-                .id(block.id)
-                .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 16)),
-                                        removal: .opacity.combined(with: .offset(y: -12))))
+                ScrollView {
+                    BlockView(block: block, lights: lights, isCurrent: true, textSize: textSize * 0.5, onSeek: { player.seek(to: Double($0)) })
+                }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.horizontal, 40)
-            .animation(reduceMotion ? nil : .timingCurve(0.2, 0.8, 0.3, 1, duration: 0.5), value: block.id)
+            .id(block.id)
+            .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 16)),
+                                    removal: .opacity.combined(with: .offset(y: -12))))
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, 40)
+        .animation(reduceMotion ? nil : .timingCurve(0.2, 0.8, 0.3, 1, duration: 0.5), value: block.id)
     }
 }
 
 private struct ScrollText: View {
-    var document: PreviewDocument
+    var stage: PreviewStage
     var player: PreviewPlayer
     var textSize: Double
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                TimelineView(.animation(paused: !player.isPlaying)) { _ in
-                    let ms = player.now
-                    let current = document.blockIndex(at: Int(ms))
-                    LazyVStack(spacing: textSize * 0.5) {
-                        ForEach(Array(document.blocks.enumerated()), id: \.element.id) { index, block in
-                            BlockView(block: block, ms: ms, isCurrent: index == current, textSize: textSize, showsLabel: true) {
-                                player.seek(to: Double($0))
-                            }
-                            .id(block.id)
+                let current = stage.current
+                LazyVStack(spacing: textSize * 0.5) {
+                    ForEach(Array(stage.document.blocks.enumerated()), id: \.element.id) { index, block in
+                        BlockView(block: block, lights: stage.lights(index), isCurrent: index == current, textSize: textSize) {
+                            player.seek(to: Double($0))
                         }
+                        .id(block.id)
                     }
-                    .padding(.horizontal, 48)
-                    .padding(.vertical, 120)
-                    .background(FollowCurrent(id: current.map { document.blocks[$0].id }, proxy: proxy))
                 }
+                .padding(.horizontal, 48)
+                .padding(.vertical, 120)
+                .background(FollowCurrent(id: stage.document.blocks[current].id, proxy: proxy))
             }
             .scrollIndicators(.never)
         }
@@ -142,26 +168,23 @@ private struct FollowCurrent: View {
 
 private struct BlockView: View {
     var block: PreviewBlock
-    var ms: Double
+    var lights: BlockLights
     var isCurrent: Bool
     var textSize: Double
-    var showsLabel: Bool
     var onSeek: (Int) -> Void
 
     var body: some View {
         VStack(spacing: textSize * 0.35) {
-            if showsLabel {
-                Text(label)
-                    .font(.system(size: 15, weight: .semibold).monospacedDigit())
-                    .tracking(1)
-                    .foregroundStyle(block.kind == .ayah ? Color.white.opacity(0.62) : PreviewPalette.goldSoft)
-            }
+            Text(label)
+                .font(.system(size: 15, weight: .semibold).monospacedDigit())
+                .tracking(1)
+                .foregroundStyle(block.kind == .ayah ? Color.white.opacity(0.62) : PreviewPalette.goldSoft)
             WordFlow(spacing: textSize * 0.3, lineSpacing: textSize * 0.45) {
-                ForEach(block.words) { word in
-                    WordView(word: word, ms: ms, size: textSize, onSeek: onSeek)
+                ForEach(Array(block.words.enumerated()), id: \.element.id) { index, word in
+                    WordView(word: word, light: lights.words[index], size: textSize, onSeek: onSeek)
                 }
                 if let ayah = block.ayah, block.kind == .ayah {
-                    AyahMarker(number: ayah, size: textSize, lit: WordLook.marker(ms, ayahEnd: block.end))
+                    AyahMarker(number: ayah, size: textSize, lights: lights)
                 }
             }
             // The flow places words right to left itself.
@@ -190,31 +213,18 @@ private struct BlockView: View {
 /// gold (settling to white) revealed from the right as it is recited, with a soft edge.
 private struct WordView: View {
     var word: PreviewWord
-    var ms: Double
+    var light: WordLight
     var size: Double
     var onSeek: (Int) -> Void
     @State private var hovering = false
 
     var body: some View {
-        let look = WordLook.at(ms, readings: word.readings)
-        let padY = size * 0.6, padX = size * 0.25
         glyph
             .foregroundStyle(.white)
             .opacity(WordLook.futureOpacity)
             // The shadow is its own copy, so it keeps full strength under the dim glyph.
             .background(glyph.foregroundStyle(.black).opacity(0.45).blur(radius: size * 0.2).offset(y: 2))
-            .overlay {
-                if look.sweep > 0 {
-                    // Padded well past the glyph so the mask never clips a vowel mark.
-                    glyph
-                        .foregroundStyle(PreviewPalette.lit(look.gold))
-                        .padding(.vertical, padY)
-                        .padding(.horizontal, padX)
-                        .mask(SweepMask(sweep: look.sweep))
-                        .padding(.vertical, -padY)
-                        .padding(.horizontal, -padX)
-                }
-            }
+            .overlay { LitWord(glyph: glyph, light: light, size: size) }
             .padding(.horizontal, 2)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -224,6 +234,11 @@ private struct WordView: View {
             .onHover { hovering = $0 }
             .onTapGesture { onSeek(word.start) }
             .help(help)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(word.text)
+            .accessibilityHint("Plays from this word")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { onSeek(word.start) }
     }
 
     private var glyph: Text {
@@ -236,6 +251,28 @@ private struct WordView: View {
     }
 
     private func seconds(_ ms: Int) -> String { String(format: "%.2f", Double(ms) / 1000) }
+}
+
+/// The lit copy of a word: the only part of the text that is drawn again as it plays.
+private struct LitWord: View {
+    var glyph: Text
+    var light: WordLight
+    var size: Double
+
+    var body: some View {
+        let look = light.look
+        let padY = size * 0.6, padX = size * 0.25
+        if look.sweep > 0 {
+            // Padded well past the glyph so the mask never clips a vowel mark.
+            glyph
+                .foregroundStyle(PreviewPalette.lit(look.gold))
+                .padding(.vertical, padY)
+                .padding(.horizontal, padX)
+                .mask(SweepMask(sweep: look.sweep))
+                .padding(.vertical, -padY)
+                .padding(.horizontal, -padX)
+        }
+    }
 }
 
 /// Opaque from the right edge up to the sweep, then a soft fade, then clear.
@@ -260,10 +297,10 @@ private struct SweepMask: View {
 private struct AyahMarker: View {
     var number: Int
     var size: Double
-    var lit: Double
+    var lights: BlockLights
 
     var body: some View {
-        let opacity = WordLook.markerDim + (1 - WordLook.markerDim) * lit
+        let opacity = WordLook.markerDim + (1 - WordLook.markerDim) * lights.marker
         if QuranFont.drawsAyahMarks {
             Text(number.arabicIndicDigits)
                 .font(.custom(QuranFont.name, size: size))
@@ -287,16 +324,28 @@ struct WordFlow: Layout {
     var spacing: Double
     var lineSpacing: Double
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    /// The words' sizes, measured once: a long ayah has over a hundred words, and each
+    /// layout asks for all of them several times.
+    struct Cache {
+        var sizes: [CGSize]
+        var width: Double?
+        var lines: [Line] = []
+    }
+
+    func makeCache(subviews: Subviews) -> Cache {
+        Cache(sizes: subviews.map { $0.sizeThatFits(.unspecified) })
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         let width = proposal.width ?? 600
-        let lines = lines(subviews, width: width)
+        let lines = lines(&cache, width: width)
         let height = lines.map(\.height).reduce(0, +) + lineSpacing * Double(max(0, lines.count - 1))
         return CGSize(width: width, height: height)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         var y = bounds.minY
-        for line in lines(subviews, width: bounds.width) {
+        for line in lines(&cache, width: bounds.width) {
             var x = bounds.maxX - (bounds.width - line.width) / 2
             for (index, size) in line.items {
                 subviews[index].place(at: CGPoint(x: x, y: y + line.height / 2), anchor: .trailing,
@@ -307,17 +356,17 @@ struct WordFlow: Layout {
         }
     }
 
-    private struct Line {
+    struct Line {
         var items: [(Int, CGSize)] = []
         var width: Double = 0
         var height: Double = 0
     }
 
-    private func lines(_ subviews: Subviews, width: Double) -> [Line] {
+    private func lines(_ cache: inout Cache, width: Double) -> [Line] {
+        if cache.width == width { return cache.lines }
         var out: [Line] = []
         var line = Line()
-        for (index, view) in subviews.enumerated() {
-            let size = view.sizeThatFits(.unspecified)
+        for (index, size) in cache.sizes.enumerated() {
             let needed = line.items.isEmpty ? size.width : line.width + spacing + size.width
             if needed > width, !line.items.isEmpty {
                 out.append(line)
@@ -328,6 +377,8 @@ struct WordFlow: Layout {
             line.items.append((index, size))
         }
         if !line.items.isEmpty { out.append(line) }
+        cache.width = width
+        cache.lines = out
         return out
     }
 }
@@ -342,10 +393,10 @@ private struct TransportBar: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            TimelineView(.animation(paused: !player.isPlaying)) { _ in
-                let ms = player.now
-                VStack(spacing: 6) {
-                    Scrubber(player: player, document: document, ms: ms)
+            VStack(spacing: 6) {
+                Scrubber(player: player, document: document)
+                TimelineView(.animation(paused: !player.isPlaying)) { _ in
+                    let ms = player.now
                     HStack {
                         Text(clock(ms))
                         Spacer()
@@ -372,12 +423,13 @@ private struct TransportBar: View {
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 .help("Playback speed")
+                .accessibilityLabel("Playback speed")
 
                 Spacer()
 
                 transport("backward.end.fill", help: "Previous ayah (⇧←)") { player.jumpBlock(-1) }
                     .keyboardShortcut(.leftArrow, modifiers: .shift)
-                transport("gobackward.5", help: "Back 5 seconds (←)") { player.skip(by: -5000) }
+                transport("gobackward.5", help: "Back 5 seconds (←), back a word (⌥←)") { player.skip(by: -5000) }
                     .keyboardShortcut(.leftArrow, modifiers: [])
                 Button(action: player.togglePlay) {
                     Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
@@ -388,7 +440,8 @@ private struct TransportBar: View {
                 .buttonStyle(.plain)
                 .keyboardShortcut(.space, modifiers: [])
                 .help(player.isPlaying ? "Pause (Space)" : "Play (Space)")
-                transport("goforward.5", help: "Forward 5 seconds (→)") { player.skip(by: 5000) }
+                .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+                transport("goforward.5", help: "Forward 5 seconds (→), on a word (⌥→)") { player.skip(by: 5000) }
                     .keyboardShortcut(.rightArrow, modifiers: [])
                 transport("forward.end.fill", help: "Next ayah (⇧→)") { player.jumpBlock(1) }
                     .keyboardShortcut(.rightArrow, modifiers: .shift)
@@ -414,6 +467,15 @@ private struct TransportBar: View {
         .padding(.top, 14)
         .padding(.bottom, 18)
         .background(.ultraThinMaterial)
+        .background {
+            // Keys only: the bar has no room for two more buttons.
+            HStack {
+                Button("Previous Word") { player.jumpWord(-1) }.keyboardShortcut(.leftArrow, modifiers: .option)
+                Button("Next Word") { player.jumpWord(1) }.keyboardShortcut(.rightArrow, modifiers: .option)
+            }
+            .opacity(0)
+            .accessibilityHidden(true)
+        }
         .overlay(alignment: .top) { Divider().opacity(0.5) }
     }
 
@@ -427,6 +489,8 @@ private struct TransportBar: View {
         .buttonStyle(.plain)
         .foregroundStyle(.white.opacity(0.8))
         .help(help)
+        // The help text without its keys: "Back 5 seconds (←)" -> "Back 5 seconds"
+        .accessibilityLabel(help.components(separatedBy: " (")[0])
     }
 
     /// "2:255 · word 4 · 12.34–12.80 s": what the timings say is heard now.
@@ -451,33 +515,38 @@ private struct TransportBar: View {
 private struct Scrubber: View {
     var player: PreviewPlayer
     var document: PreviewDocument
-    var ms: Double
     @State private var hovering = false
     @State private var resumeAfterDrag = false
 
     var body: some View {
         GeometryReader { geo in
             let width = max(1, geo.size.width)
-            let fraction = min(1, max(0, ms / player.durationMs))
             let height: Double = hovering || player.scrubMs != nil ? 8 : 5
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.white.opacity(0.14))
-                ForEach(document.blocks.dropFirst()) { block in
-                    Rectangle()
-                        .fill(Color.black.opacity(0.5))
-                        .frame(width: 1.5)
-                        .offset(x: width * Double(block.start) / player.durationMs)
+                Path { path in
+                    for block in document.blocks.dropFirst() {
+                        let x: Double = Double(width) * Double(block.start) / player.durationMs
+                        path.addRect(CGRect(x: x, y: 0.0, width: 1.5, height: height))
+                    }
                 }
-                Capsule()
-                    .fill(LinearGradient(colors: [PreviewPalette.gold.opacity(0.75), PreviewPalette.gold],
-                                         startPoint: .leading, endPoint: .trailing))
-                    .frame(width: width * fraction)
-                Circle()
-                    .fill(.white)
-                    .shadow(color: .black.opacity(0.4), radius: 3)
-                    .frame(width: 14, height: 14)
-                    .scaleEffect(hovering || player.scrubMs != nil ? 1 : 0.001)
-                    .offset(x: width * fraction - 7)
+                .fill(Color.black.opacity(0.5))
+                TimelineView(.animation(paused: !player.isPlaying)) { _ in
+                    let fraction = min(1, max(0, player.now / player.durationMs))
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(LinearGradient(colors: [PreviewPalette.gold.opacity(0.75), PreviewPalette.gold],
+                                                 startPoint: .leading, endPoint: .trailing))
+                            .frame(width: width * fraction)
+                        Circle()
+                            .fill(.white)
+                            .shadow(color: .black.opacity(0.4), radius: 3)
+                            .frame(width: 14, height: 14)
+                            .scaleEffect(hovering || player.scrubMs != nil ? 1 : 0.001)
+                            .offset(x: width * fraction - 7)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
             .frame(height: height)
             .frame(maxHeight: .infinity)
@@ -501,6 +570,10 @@ private struct Scrubber: View {
             .animation(.easeOut(duration: 0.15), value: height)
         }
         .frame(height: 18)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Position")
+        .accessibilityValue("\(Int(player.now / 1000)) of \(Int(player.durationMs / 1000)) seconds")
+        .accessibilityAdjustableAction { player.skip(by: $0 == .increment ? 5000 : -5000) }
     }
 }
 

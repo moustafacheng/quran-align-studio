@@ -12,7 +12,7 @@ made offline on your own computer.
 Apps for other systems can sit next to `macos/` later. The alignment logic lives only in the
 quran-align library; the apps are front ends to its CLI.
 
-> **Status: 0.1, first build.** Not yet run against real recitations; see
+> **Status: 0.1.** What is tested and what is not:
 > [macos/README.md](macos/README.md#status).
 
 MIT licensed, see [LICENSE](LICENSE).
